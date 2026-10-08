@@ -1,0 +1,700 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use assert_cmd::Command;
+use serde_json::{json, Value};
+use wiremock::matchers::{body_json, header, method, path};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+const TOKEN: &str = "test-token-canary";
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn command() -> Command {
+    let mut cmd = Command::cargo_bin("winks").expect("winks binary");
+    cmd.env("WINKS_DISABLE_KEYCHAIN", "1")
+        .env_remove("WINKS_TOKEN")
+        .env_remove("WINKS_URL")
+        .env_remove("WINKS_CONFIG")
+        .env("NO_PROXY", "*")
+        .env("no_proxy", "*")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy");
+    cmd
+}
+
+fn authed(url: &str) -> Command {
+    let mut cmd = command();
+    cmd.env("WINKS_URL", url).env("WINKS_TOKEN", TOKEN);
+    cmd
+}
+
+fn execute(cmd: &mut Command) -> Run {
+    let output = cmd.output().expect("run winks");
+    let stdout = String::from_utf8(output.stdout).expect("stdout utf-8");
+    let stderr = String::from_utf8(output.stderr).expect("stderr utf-8");
+    assert!(!stdout.contains(TOKEN), "stdout contained the test token");
+    assert!(!stderr.contains(TOKEN), "stderr contained the test token");
+    Run {
+        code: output.status.code().unwrap_or(1),
+        stdout,
+        stderr,
+    }
+}
+
+fn json_value(text: &str) -> Value {
+    serde_json::from_str(text.trim()).unwrap_or_else(|err| panic!("invalid JSON ({err}): {text}"))
+}
+
+fn link(id: &str, slug: &str, target: &str, created: &str, clicks: i64) -> Value {
+    json!({
+        "id": id,
+        "slug": slug,
+        "targetURL": target,
+        "shortURL": format!("https://willc.pro/{slug}"),
+        "createdAt": created,
+        "clickCount": clicks,
+    })
+}
+
+fn docs() -> Value {
+    link(
+        "550E8400-E29B-41D4-A716-446655440000",
+        "docs",
+        "https://example.com/docs",
+        "2026-01-02T03:04:05Z",
+        0,
+    )
+}
+
+struct CountingJson {
+    hits: AtomicUsize,
+    first: Value,
+    rest: Value,
+}
+
+impl Respond for CountingJson {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let hit = self.hits.fetch_add(1, Ordering::SeqCst);
+        let body = if hit == 0 { &self.first } else { &self.rest };
+        ResponseTemplate::new(200).set_body_json(body)
+    }
+}
+
+#[tokio::test]
+async fn create_list_get_update_delete_stats_and_qr() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/docs",
+            "slug": "docs"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(docs()))
+        .mount(&server)
+        .await;
+    let created = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(created.code, 0, "{}", created.stderr);
+    let created = json_value(&created.stdout);
+    assert_eq!(created["command"], "create");
+    assert_eq!(created["schema_version"], 1);
+    assert_eq!(created["existed"], false);
+    assert_eq!(created["link"]["shortURL"], "https://willc.pro/docs");
+    assert_eq!(created["link"]["clickCount"], 0);
+
+    let catalog = json!({
+        "links": [
+            link("B", "beta", "https://example.com/b", "2026-01-03T00:00:00Z", 9),
+            link("A", "alpha", "https://example.com/a", "2026-01-01T00:00:00Z", 1),
+            link("C", "gamma", "https://other.test/a", "2026-01-02T00:00:00Z", 4),
+        ]
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(catalog))
+        .mount(&server)
+        .await;
+
+    let listed = execute(authed(&server.uri()).args([
+        "--json",
+        "list",
+        "--target",
+        "example.com",
+        "--sort",
+        "clicks",
+        "--order",
+        "desc",
+        "--limit",
+        "1",
+    ]));
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    let listed = json_value(&listed.stdout);
+    assert_eq!(listed["total"], 2);
+    assert_eq!(listed["returned"], 1);
+    assert_eq!(listed["links"][0]["slug"], "beta");
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "docs"]));
+    assert_eq!(fetched.code, 4, "{}", fetched.stderr);
+    assert_eq!(json_value(&fetched.stderr)["code"], "not_found");
+
+    let by_slug = execute(authed(&server.uri()).args(["--json", "get", "beta"]));
+    assert_eq!(by_slug.code, 0, "{}", by_slug.stderr);
+    assert_eq!(json_value(&by_slug.stdout)["link"]["id"], "B");
+
+    Mock::given(method("GET"))
+        .and(path("/api/links/550E8400-E29B-41D4-A716-446655440000"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(docs()))
+        .mount(&server)
+        .await;
+    let by_id = execute(authed(&server.uri()).args([
+        "--json",
+        "get",
+        "550e8400-e29b-41d4-a716-446655440000",
+    ]));
+    assert_eq!(by_id.code, 0, "{}", by_id.stderr);
+    assert_eq!(json_value(&by_id.stdout)["link"]["slug"], "docs");
+
+    Mock::given(method("PATCH"))
+        .and(path("/api/links/B"))
+        .and(body_json(json!({"targetURL": "https://example.com/new"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(link(
+            "B",
+            "beta",
+            "https://example.com/new",
+            "2026-01-03T00:00:00Z",
+            9,
+        )))
+        .mount(&server)
+        .await;
+    let updated =
+        execute(authed(&server.uri()).args(["--json", "edit", "beta", "https://example.com/new"]));
+    assert_eq!(updated.code, 0, "{}", updated.stderr);
+    assert_eq!(
+        json_value(&updated.stdout)["link"]["targetURL"],
+        "https://example.com/new"
+    );
+
+    Mock::given(method("DELETE"))
+        .and(path("/api/links/B"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let deleted = execute(authed(&server.uri()).args(["--json", "--yes", "delete", "beta"]));
+    assert_eq!(deleted.code, 0, "{}", deleted.stderr);
+    let deleted = json_value(&deleted.stdout);
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["link"]["shortURL"], "https://willc.pro/beta");
+
+    let stats = execute(authed(&server.uri()).args(["--json", "clicks", "beta"]));
+    assert_eq!(stats.code, 0, "{}", stats.stderr);
+    let stats = json_value(&stats.stdout);
+    assert_eq!(stats["command"], "stats");
+    assert_eq!(stats["total_clicks"], 9);
+    assert_eq!(stats["returned"], 1);
+
+    Mock::given(method("GET"))
+        .and(path("/qr/beta"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/svg+xml")
+                .set_body_string("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"),
+        )
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("beta.svg");
+    let qr =
+        execute(authed(&server.uri()).args(["--json", "qr", "beta", "-o", file.to_str().unwrap()]));
+    assert_eq!(qr.code, 0, "{}", qr.stderr);
+    let qr = json_value(&qr.stdout);
+    assert!(qr.get("svg").is_none());
+    let svg = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(qr["bytes"], svg.len());
+    assert_eq!(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+    let qr_requests = server.received_requests().await.unwrap();
+    assert!(qr_requests.iter().any(|request| {
+        request.url.path() == "/qr/beta" && request.headers.get("authorization").is_none()
+    }));
+}
+
+#[tokio::test]
+async fn agent_safety_paths() {
+    let server = MockServer::start().await;
+    let unauthenticated = execute(command().env("WINKS_URL", server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(unauthenticated.code, 6, "{}", unauthenticated.stderr);
+    assert_eq!(json_value(&unauthenticated.stderr)["code"], "unauthorized");
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "error": true,
+            "reason": "Unauthorized"
+        })))
+        .expect(1)
+        .with_priority(4)
+        .mount(&server)
+        .await;
+    let rejected = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(rejected.code, 6, "{}", rejected.stderr);
+    let rejected = json_value(&rejected.stderr);
+    assert_eq!(rejected["status"], 401);
+    assert_eq!(rejected["reason"], "Unauthorized");
+
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": true,
+            "reason": "Slug 'docs' is already in use."
+        })))
+        .expect(1)
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    let conflict = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(conflict.code, 5, "{}", conflict.stderr);
+    let conflict = json_value(&conflict.stderr);
+    assert_eq!(conflict["code"], "conflict");
+    assert_eq!(conflict["details"]["slug"], "docs");
+
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": true,
+            "reason": "Invalid targetURL: selfLoop"
+        })))
+        .expect(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let looped = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://willc.pro/already",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(looped.code, 3, "{}", looped.stderr);
+    assert_eq!(
+        json_value(&looped.stderr)["reason"],
+        "Invalid targetURL: selfLoop"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({
+            "error": true,
+            "reason": "Something went wrong."
+        })))
+        .expect(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let failed = execute(authed(&server.uri()).args([
+        "--retries",
+        "3",
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(failed.code, 8, "{}", failed.stderr);
+    let posts = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .count();
+    assert_eq!(posts, 4);
+}
+
+#[tokio::test]
+async fn idempotent_create_matches_the_stored_destination() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+
+    let same = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--idempotent",
+    ]));
+    assert_eq!(same.code, 0, "{}", same.stderr);
+    let same = json_value(&same.stdout);
+    assert_eq!(same["existed"], true);
+    assert_eq!(same["link"]["id"], "550E8400-E29B-41D4-A716-446655440000");
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+
+    let different = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/other",
+        "--slug",
+        "docs",
+        "--idempotent",
+    ]));
+    assert_eq!(different.code, 5, "{}", different.stderr);
+    let different = json_value(&different.stderr);
+    assert_eq!(different["status"], Value::Null);
+    assert_eq!(
+        different["details"]["existing_target_url"],
+        "https://example.com/docs"
+    );
+    assert_eq!(
+        different["details"]["requested_target_url"],
+        "https://example.com/other"
+    );
+}
+
+#[tokio::test]
+async fn idempotent_create_recovers_from_a_lost_create() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(CountingJson {
+            hits: AtomicUsize::new(0),
+            first: json!({"links": []}),
+            rest: json!({"links": [docs()]}),
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": true,
+            "reason": "Slug 'docs' is already in use."
+        })))
+        .mount(&server)
+        .await;
+    let recovered = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--idempotent",
+    ]));
+    assert_eq!(recovered.code, 0, "{}", recovered.stderr);
+    assert_eq!(json_value(&recovered.stdout)["existed"], true);
+}
+
+#[tokio::test]
+async fn dry_run_and_local_validation_do_not_call_the_network() {
+    let offline = "http://127.0.0.1:1";
+    let dry = execute(authed(offline).args([
+        "--dry-run",
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(json_value(&dry.stdout)["request"]["method"], "POST");
+
+    let reserved = execute(authed(offline).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "API",
+    ]));
+    assert_eq!(reserved.code, 3, "{}", reserved.stderr);
+    assert_eq!(
+        json_value(&reserved.stderr)["message"],
+        "Invalid slug: reserved"
+    );
+
+    let usage = execute(authed(offline).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--idempotent",
+    ]));
+    assert_eq!(usage.code, 2, "{}", usage.stderr);
+    assert_eq!(json_value(&usage.stderr)["code"], "usage");
+}
+
+#[tokio::test]
+async fn delete_without_yes_does_not_delete() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let refused = execute(authed(&server.uri()).args(["--json", "delete", "docs"]));
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert_eq!(json_value(&refused.stderr)["code"], "confirmation_required");
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() != "DELETE"));
+
+    let preview = execute(authed(&server.uri()).args(["--dry-run", "--json", "delete", "docs"]));
+    assert_eq!(preview.code, 0, "{}", preview.stderr);
+    let preview = json_value(&preview.stdout);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["deleted"], false);
+}
+
+#[tokio::test]
+async fn quiet_plain_health_and_public_qr() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(docs()))
+        .mount(&server)
+        .await;
+    let quiet = execute(authed(&server.uri()).args([
+        "--quiet",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(quiet.code, 0, "{}", quiet.stderr);
+    assert_eq!(quiet.stdout, "https://willc.pro/docs\n");
+
+    let plain = execute(authed(&server.uri()).args([
+        "--output",
+        "plain",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert!(plain.stdout.contains("shortURL=https://willc.pro/docs"));
+
+    let table = execute(authed(&server.uri()).args([
+        "--output",
+        "table",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(table.code, 0, "{}", table.stderr);
+    assert!(table.stdout.contains("docs"));
+    assert!(table.stderr.is_empty());
+
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let health = execute(
+        command()
+            .env("WINKS_URL", server.uri())
+            .args(["--json", "health"]),
+    );
+    assert_eq!(health.code, 0, "{}", health.stderr);
+    let health_body = json_value(&health.stdout);
+    assert_eq!(health_body["healthy"], true);
+    assert_eq!(health_body["status"], 200);
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .any(|request| {
+            request.url.path() == "/health" && request.headers.get("authorization").is_none()
+        }));
+
+    Mock::given(method("GET"))
+        .and(path("/qr/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<svg></svg>"))
+        .mount(&server)
+        .await;
+    let qr = execute(
+        command()
+            .env("WINKS_URL", server.uri())
+            .args(["--json", "qr", "docs"]),
+    );
+    assert_eq!(qr.code, 0, "{}", qr.stderr);
+    assert_eq!(json_value(&qr.stdout)["svg"], "<svg></svg>");
+}
+
+struct FlakyHealth {
+    hits: AtomicUsize,
+}
+
+impl Respond for FlakyHealth {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        if self.hits.fetch_add(1, Ordering::SeqCst) == 0 {
+            ResponseTemplate::new(503)
+                .set_body_json(json!({"error": true, "reason": "unavailable"}))
+        } else {
+            ResponseTemplate::new(200)
+        }
+    }
+}
+
+#[tokio::test]
+async fn health_retries_then_succeeds_and_a_closed_port_is_a_network_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(FlakyHealth {
+            hits: AtomicUsize::new(0),
+        })
+        .mount(&server)
+        .await;
+    let health = execute(command().env("WINKS_URL", server.uri()).args([
+        "--retries",
+        "2",
+        "--json",
+        "health",
+    ]));
+    assert_eq!(health.code, 0, "{}", health.stderr);
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let down = execute(command().args([
+        "--timeout",
+        "2",
+        "--json",
+        "--url",
+        &format!("http://127.0.0.1:{port}"),
+        "health",
+    ]));
+    assert_eq!(down.code, 7, "{}", down.stderr);
+    assert_eq!(json_value(&down.stderr)["code"], "network");
+}
+
+#[test]
+fn help_version_skill_completions_config_and_auth_status() {
+    let help = execute(command().arg("--help"));
+    assert_eq!(help.code, 0, "{}", help.stderr);
+    assert!(help.stdout.contains("create"));
+    assert!(help.stdout.contains("--json"));
+    assert!(help.stdout.contains("--idempotent"));
+
+    let version = execute(command().arg("--version"));
+    assert_eq!(version.stdout.trim(), "winks 0.1.0");
+
+    let skill = execute(command().args(["--json", "skill"]));
+    assert_eq!(skill.code, 0, "{}", skill.stderr);
+    assert!(skill.stdout.starts_with("---\n"));
+    assert!(skill.stdout.contains("CLI version: 0.1.0"));
+
+    let completions = execute(command().args(["completions", "zsh"]));
+    assert_eq!(completions.code, 0, "{}", completions.stderr);
+    assert!(completions.stdout.contains("winks"));
+
+    let usage = execute(command().args(["--json", "create"]));
+    assert_eq!(usage.code, 2, "{}", usage.stderr);
+    assert_eq!(json_value(&usage.stderr)["code"], "usage");
+
+    let conflict = execute(command().args(["--json", "--quiet", "skill"]));
+    assert_eq!(conflict.code, 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let set = execute(command().env("WINKS_CONFIG", &path).args([
+        "--json",
+        "config",
+        "set",
+        "url",
+        "https://links.example/",
+    ]));
+    assert_eq!(set.code, 0, "{}", set.stderr);
+    assert_eq!(json_value(&set.stdout)["url"], "https://links.example");
+
+    let shown = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "config", "show"]),
+    );
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let shown = json_value(&shown.stdout);
+    assert_eq!(shown["url"], "https://links.example");
+    assert_eq!(shown["url_source"], "config");
+    assert_eq!(shown["token_present"], true);
+    assert_eq!(shown["token_source"], "env");
+
+    let unset = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .args(["--json", "config", "unset", "url"]),
+    );
+    assert_eq!(unset.code, 0, "{}", unset.stderr);
+    assert_eq!(json_value(&unset.stdout)["removed"], true);
+    assert!(!path.exists());
+
+    let status = execute(
+        command()
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "auth", "status"]),
+    );
+    assert_eq!(status.code, 0, "{}", status.stderr);
+    let status = json_value(&status.stdout);
+    assert_eq!(status["token_present"], true);
+    assert_eq!(status["token_source"], "env");
+    assert_eq!(status["keychain_disabled"], true);
+
+    let mut login = command();
+    login.args(["--token-stdin", "--json", "auth", "login"]);
+    login.write_stdin(format!("{TOKEN}\n"));
+    let login = execute(&mut login);
+    assert_eq!(login.code, 9, "{}", login.stderr);
+    assert_eq!(json_value(&login.stderr)["code"], "unavailable");
+
+    let missing = execute(command().args(["--json", "get", "docs"]));
+    assert_eq!(missing.code, 6, "{}", missing.stderr);
+}

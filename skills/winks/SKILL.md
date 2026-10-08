@@ -1,0 +1,230 @@
+---
+name: winks
+description: >-
+  Manage Winks short links with the winks CLI. Use when creating, listing,
+  updating, deleting, or inspecting short URLs, click counts, and QR codes on
+  willc.pro or another Winks server, including auth, duplicate slugs, reserved
+  slugs, JSON output, and exit codes.
+metadata:
+  version: "0.1.0"
+---
+
+# Winks CLI
+
+CLI version: 0.1.0
+
+This skill matches the `winks` binary that prints it. Run `winks --version` and `winks skill` to confirm. Prefer this CLI over hand-written HTTP calls.
+
+The admin token is a secret. Never pass it as an argument, never print it, never log it, and never commit it.
+
+## Setup
+
+URL precedence, highest first:
+
+1. `--url`
+2. `WINKS_URL`
+3. The `url` key in the config file
+4. `https://willc.pro`
+
+Token precedence, highest first:
+
+1. `--token-stdin` (one raw token line; no `Bearer ` prefix)
+2. `WINKS_TOKEN`
+3. OS keychain item service `winks-admin-token`, account `winks`
+
+`WINKS_TOKEN` set to an empty string is an error. It does not fall through to the keychain.
+
+```sh
+winks auth login                  # prompt, or read stdin when not a terminal
+printf '%s\n' "$WINKS_TOKEN" | winks auth login --token-stdin
+winks auth status --json          # token_present and token_source; never the token
+winks auth logout
+winks config set url https://willc.pro
+winks config show --json
+```
+
+Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Support/winks/config.toml` on macOS. Override the path with `WINKS_CONFIG`. Set `WINKS_DISABLE_KEYCHAIN=1` in CI so the process does not touch the OS keychain.
+
+`winks status --json` checks the resolved URL, whether a token is configured, and `GET /health`. `/health` is process liveness only. It does not mean the database is ready.
+
+## Global flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--json` | JSON on stdout. Errors are one JSON object on stderr. |
+| `--output json\|table\|plain\|quiet` | Explicit format. Default is `table` on a terminal and `json` otherwise. |
+| `-q`, `--quiet` | Print only the short URL. Conflicts with `--json`. |
+| `--non-interactive` | Never prompt. |
+| `-y`, `--yes` | Skip the delete confirmation. |
+| `--dry-run` | Do not mutate. Valid for `create`, `update`, `delete`, `open`, and `copy`. Reads may still run. |
+| `--retries N` | Retry idempotent GETs on network errors and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. Mutations are not retried. |
+| `--timeout SECS` | HTTP timeout, 1 through 300. Default 20. |
+| `--url URL` | Server origin, without a path, query, user, or password. |
+| `--token-stdin` | Read the token from stdin. |
+
+`winks skill` and `winks completions` always print their document and ignore `--output`.
+
+The client does not follow redirects. A 301 or 302 is an error. Point `WINKS_URL` at the final `https` origin so the bearer token is not sent to another host.
+
+## Commands
+
+```sh
+winks create TARGET [--slug SLUG] [--idempotent]
+winks list [--slug SUBSTR] [--target SUBSTR] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
+winks get LINK
+winks update LINK TARGET          # alias: edit
+winks delete LINK                 # requires --yes when it cannot prompt
+winks stats [LINK]                # alias: clicks
+winks qr LINK [-o FILE]
+winks open LINK                   # browser; counts a click
+winks copy LINK
+winks health
+winks status
+```
+
+`LINK` is a hyphenated UUID or a slug. UUIDs are 36 characters, `8-4-4-4-12` hex. Anything else must be a valid slug. Slugs are case-sensitive. `get`, `update`, `delete`, `stats`, `open`, and `copy` need the admin token. `qr SLUG` is public; a token is used only to attach the link record. `qr UUID` needs the token.
+
+`list` filters and sorts on the client. The server returns every link, newest first, and has no query API.
+
+- `--slug` is a case-sensitive substring.
+- `--target` is a case-insensitive substring of `targetURL`.
+- Default order is descending for `created` and `clicks`, ascending for `slug` and `target`.
+- `total` is the match count before `--limit`. `returned` is the number printed.
+
+`open` follows the short URL in a browser and counts a click. `get`, `stats`, `qr`, and `copy` do not.
+
+## JSON contract
+
+`schema_version` is `1`. Success is one JSON object on stdout. Failure writes nothing to stdout and one JSON object to stderr. Do not scrape human text.
+
+Success:
+
+```json
+{"ok":true,"schema_version":1,"command":"get","link":{}}
+```
+
+Error:
+
+```json
+{"ok":false,"schema_version":1,"code":"not_found","message":"Not Found","exit_code":4,"status":404,"reason":"Not Found"}
+```
+
+`status` and `reason` appear when the server sent them. `reason` is the server's `reason` string. `details` is an object for extra fields such as a slug conflict.
+
+Link objects use the server's names:
+
+```json
+{
+  "id": "550E8400-E29B-41D4-A716-446655440000",
+  "slug": "docs",
+  "targetURL": "https://example.com/docs",
+  "shortURL": "https://willc.pro/docs",
+  "createdAt": "2026-01-01T00:00:00Z",
+  "clickCount": 0
+}
+```
+
+Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the public host can differ from the API origin.
+
+| Command | Success fields |
+| --- | --- |
+| `create` | `dry_run`, `existed`, optional `link`, optional `request` |
+| `get` | `link` |
+| `list` | `total`, `returned`, `links` |
+| `update` | `dry_run`, `link`, optional `request`. On a dry run, `link` is the current row and `request` is the PATCH. |
+| `delete` | `dry_run`, `deleted`, `cancelled`, `link` |
+| `stats` | `total_clicks`, `returned`, `links` |
+| `qr` | `slug`, `bytes`, optional `link`, and either `path` or `svg` |
+| `open` | `dry_run`, `opened`, `link` |
+| `copy` | `dry_run`, `copied`, `link` |
+| `health` | `url`, `healthy`, `status` |
+| `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `healthy`, `status` |
+| `auth.status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled` |
+| `auth.login` | `stored`, `token_source` |
+| `auth.logout` | `removed` |
+| `config.show` | `url`, `url_source`, `config_path`, optional `file_url`, token fields |
+| `config.set` | `config_path`, `url` |
+| `config.unset` | `config_path`, `removed` |
+| `config.path` | `config_path` |
+
+`token_source` is `stdin`, `env`, `keychain`, or `none`. `url_source` is `flag`, `env`, `config`, or `default`.
+
+Quiet mode prints the short URL and nothing else. It prints nothing when there is no short URL (dry-run create of a new slug, health, a cancelled delete). A delete prints the short URL only when `deleted` is true. Prefer `--json` when the exit details matter.
+
+`winks qr SLUG` on a terminal writes raw SVG to stdout. In JSON mode, or when stdout is not a terminal, the SVG is the `svg` string unless `-o FILE` is set. `-o` writes the file and omits `svg`.
+
+## Exit codes
+
+Branch on `code` when you can. The process status is the fallback.
+
+| Exit | `code` | Meaning |
+| --- | --- | --- |
+| 0 |  | Success, including a delete the user cancelled at a prompt. |
+| 1 | `io` | Local file or unexpected IO failure. |
+| 2 | `usage` | Bad arguments, or `--dry-run` on a command that does not mutate. |
+| 2 | `confirmation_required` | `delete` would prompt, but stdin is not a terminal, `--non-interactive` is set, or `--token-stdin` already consumed stdin. Pass `--yes`. |
+| 3 | `validation` | Local validation or HTTP 400. |
+| 4 | `not_found` | No such link, or HTTP 404. |
+| 5 | `conflict` | Duplicate slug (HTTP 409), or `--idempotent` found a different destination. |
+| 6 | `unauthorized` | No token, or HTTP 401. |
+| 7 | `network` | DNS, connection, or timeout. |
+| 8 | `server` | HTTP 5xx, an unexpected status, or a body that was not valid JSON. |
+| 9 | `unavailable` | Keychain, clipboard, or opener is unavailable. |
+
+## Slugs and destinations
+
+Custom slugs are 1–32 ASCII letters or digits, case-sensitive. These names are reserved, case-insensitively, and checked before the character rules: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`.
+
+Local slug failures use the server's reason strings: `Invalid slug: reserved`, `Invalid slug: invalidLength`, `Invalid slug: invalidCharacters`.
+
+Destinations must be absolute `http` or `https` URLs, at most 2048 bytes, with no control characters. The server normalizes the stored `targetURL`, rejects the shortener host and its alias hosts (`Invalid targetURL: selfLoop`), and rejects other bad URLs with `Invalid targetURL: unparseable`, `invalidScheme`, `controlCharacters`, or `tooLong`. Trust the server for normalization and loop checks.
+
+Omit `--slug` to let the server generate 7 characters. That create is not idempotent.
+
+## Duplicate slugs
+
+A second create with the same slug returns exit 5. `details.slug` is set. The server reason looks like `Slug 'docs' is already in use.`
+
+```sh
+winks --json create https://example.com/docs --slug docs --idempotent
+```
+
+- Same slug and the stored `targetURL` equals the URL you sent: exit 0, `existed: true`, and the existing `link`.
+- Same slug and a different stored destination: exit 5, `code` `conflict`, no HTTP status. Read `details.existing_target_url`, `details.requested_target_url`, `details.existing_id`, and `details.existing_short_url`.
+- If those two URLs are the same destination after server normalization, treat the existing link as success. Otherwise pick a new slug or `winks update EXISTING_ID NEW_URL`.
+
+`--idempotent` without `--slug` is exit 2. Do not retry a bare create; it will conflict again.
+
+## Auth failures
+
+Exit 6 with no `status` means the CLI has no token. Run `winks auth status --json`. If `token_present` is false, log in or set `WINKS_TOKEN`.
+
+Exit 6 with `status` 401 means the token was sent and rejected. Do not retry it. Replace it with `winks auth login` or a new `WINKS_TOKEN`. Do not print the old value.
+
+## Retries
+
+Safe to retry: `health`, `status`, `list`, `get`, `stats`, and `qr`. Pass `--retries 2` or rerun. Also retry `update` with the same destination; PATCH is idempotent. Retry `delete --yes` only when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
+
+Do not retry `create` unless you send `--idempotent` and a slug. A retried create without a slug can insert a second link. A network error on create can mean the link was stored; look it up with `winks get SLUG` before creating again.
+
+Retry exit 7. Retry exit 8 when `status` is 502, 503, or 504. Do not retry 400, 401, 404, or 409. Production HTTP 500 hides the reason as `Something went wrong.` Back off and retry reads. For a custom slug, retry create with `--idempotent`.
+
+## Delete and dry run
+
+Non-interactive delete without `--yes` exits 2, `confirmation_required`, and does not call the server.
+
+```sh
+winks --json --yes delete docs
+winks --json --dry-run delete docs
+```
+
+Dry-run create without `--idempotent` makes no request. Dry-run update and delete load the current link, then skip the mutation. On a dry-run update, `link` is still the old destination.
+
+## Tests and cleanup
+
+Use an obvious slug such as `zzsmoke` plus a short suffix. Delete every link you create, including after a failed update:
+
+```sh
+winks --json --yes delete "$SLUG" || true
+winks --json get "$SLUG"   # expect exit 4
+```

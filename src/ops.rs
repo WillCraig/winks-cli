@@ -1,0 +1,471 @@
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::client::Client;
+use crate::config::{self, ResolvedUrl};
+use crate::error::{no_token, Error};
+use crate::keychain;
+use crate::model::{Link, RequestPreview};
+use crate::output::{
+    AuthLoginView, AuthLogoutView, AuthStatusView, ConfigPathView, ConfigShowView, ConfigWriteView,
+    CopyView, CreateView, DeleteView, GetView, HealthView, ListView, OpenView, QrView, StatsView,
+    StatusView, UpdateView, View,
+};
+use crate::query::{apply_list_query, ListQuery};
+use crate::system;
+use crate::validate::{classify_link_ref, validate_slug, validate_target_url, LinkRef};
+
+pub struct App {
+    pub base_url: String,
+    pub url_source: &'static str,
+    pub token: Option<String>,
+    pub token_source: &'static str,
+    pub keychain_disabled: bool,
+    pub dry_run: bool,
+    pub yes: bool,
+    pub non_interactive: bool,
+    pub stdin_is_terminal: bool,
+    pub token_from_stdin: bool,
+    pub retries: u32,
+    pub timeout: Duration,
+    pub config_path: String,
+    pub file_url: Option<String>,
+}
+
+pub fn create(
+    app: &App,
+    target: &str,
+    slug: Option<&str>,
+    idempotent: bool,
+) -> Result<Box<dyn View>, Error> {
+    validate_target_url(target)?;
+    if let Some(slug) = slug {
+        validate_slug(slug)?;
+    }
+    if idempotent && slug.is_none() {
+        return Err(Error::usage("`--idempotent` requires `--slug`."));
+    }
+    if let Some(slug) = slug {
+        if idempotent {
+            if let Some(existing) = find_slug(app, slug)? {
+                return same_destination(existing, target, app.dry_run);
+            }
+        }
+    }
+    let request = create_request(target, slug);
+    if app.dry_run {
+        return Ok(Box::new(CreateView {
+            dry_run: true,
+            existed: false,
+            link: None,
+            request: Some(request),
+        }));
+    }
+    match authed(app)?.create(target, slug) {
+        Ok(link) => Ok(Box::new(CreateView {
+            dry_run: false,
+            existed: false,
+            link: Some(link),
+            request: None,
+        })),
+        Err(err) if idempotent && err.code == "conflict" => {
+            let Some(slug) = slug else {
+                return Err(err);
+            };
+            match find_slug(app, slug)? {
+                Some(existing) if existing.target_url == target => Ok(Box::new(CreateView {
+                    dry_run: false,
+                    existed: true,
+                    link: Some(existing),
+                    request: None,
+                })),
+                Some(existing) => Err(destination_mismatch(&existing, target)),
+                None => Err(err),
+            }
+        }
+        Err(err) if err.code == "conflict" => Err(attach_slug(err, slug)),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn list(app: &App, query: ListQuery) -> Result<Box<dyn View>, Error> {
+    let links = authed(app)?.list()?;
+    let listed = apply_list_query(links, &query);
+    Ok(Box::new(ListView {
+        total: listed.total,
+        links: listed.links,
+    }))
+}
+
+pub fn get(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
+    Ok(Box::new(GetView {
+        link: resolve(app, name)?,
+    }))
+}
+
+pub fn update(app: &App, name: &str, target: &str) -> Result<Box<dyn View>, Error> {
+    validate_target_url(target)?;
+    let current = resolve(app, name)?;
+    let request = RequestPreview {
+        method: "PATCH",
+        path: format!("/api/links/{}", current.id),
+        body: json!({ "targetURL": target }),
+    };
+    if app.dry_run {
+        return Ok(Box::new(UpdateView {
+            dry_run: true,
+            link: current,
+            request: Some(request),
+        }));
+    }
+    let link = authed(app)?.update(&current.id, target)?;
+    Ok(Box::new(UpdateView {
+        dry_run: false,
+        link,
+        request: None,
+    }))
+}
+
+pub fn delete(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
+    let link = resolve(app, name)?;
+    if app.dry_run {
+        return Ok(Box::new(DeleteView {
+            dry_run: true,
+            deleted: false,
+            cancelled: false,
+            link,
+        }));
+    }
+    if !confirm_delete(app, &link)? {
+        return Ok(Box::new(DeleteView {
+            dry_run: false,
+            deleted: false,
+            cancelled: true,
+            link,
+        }));
+    }
+    authed(app)?.delete(&link.id)?;
+    Ok(Box::new(DeleteView {
+        dry_run: false,
+        deleted: true,
+        cancelled: false,
+        link,
+    }))
+}
+
+pub fn stats(app: &App, name: Option<&str>) -> Result<Box<dyn View>, Error> {
+    let links = if let Some(name) = name {
+        vec![resolve(app, name)?]
+    } else {
+        authed(app)?.list()?
+    };
+    Ok(Box::new(StatsView { links }))
+}
+
+pub fn qr(app: &App, name: &str, output_file: Option<&Path>) -> Result<Box<dyn View>, Error> {
+    let (slug, link) = match classify_link_ref(name)? {
+        LinkRef::Id(id) => {
+            let link = authed(app)?.get(&id)?;
+            (link.slug.clone(), Some(link))
+        }
+        LinkRef::Slug(slug) => {
+            if app.token.is_some() {
+                let link = find_slug_required(app, &slug)?;
+                (link.slug.clone(), Some(link))
+            } else {
+                (slug, None)
+            }
+        }
+    };
+    let bytes = anonymous(app)?.qr(&slug)?;
+    let svg = String::from_utf8_lossy(&bytes).into_owned();
+    let path = if let Some(path) = output_file {
+        write_file(path, &bytes)?;
+        Some(path.display().to_string())
+    } else {
+        None
+    };
+    Ok(Box::new(QrView {
+        slug,
+        link,
+        svg,
+        path,
+        bytes: bytes.len(),
+    }))
+}
+
+pub fn open(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
+    let link = resolve(app, name)?;
+    if app.dry_run {
+        return Ok(Box::new(OpenView {
+            dry_run: true,
+            opened: false,
+            link,
+        }));
+    }
+    system::open_url(&link.short_url)?;
+    Ok(Box::new(OpenView {
+        dry_run: false,
+        opened: true,
+        link,
+    }))
+}
+
+pub fn copy(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
+    let link = resolve(app, name)?;
+    if app.dry_run {
+        return Ok(Box::new(CopyView {
+            dry_run: true,
+            copied: false,
+            link,
+        }));
+    }
+    system::copy_text(&link.short_url)?;
+    Ok(Box::new(CopyView {
+        dry_run: false,
+        copied: true,
+        link,
+    }))
+}
+
+pub fn health(app: &App) -> Result<Box<dyn View>, Error> {
+    match anonymous(app)?.health() {
+        Ok(status) => Ok(Box::new(HealthView {
+            url: app.base_url.clone(),
+            status,
+        })),
+        Err(err) => Err(err.with_details(json!({
+            "url": app.base_url,
+            "healthy": false,
+        }))),
+    }
+}
+
+pub fn status(app: &App) -> Result<Box<dyn View>, Error> {
+    match anonymous(app)?.health() {
+        Ok(code) => Ok(Box::new(StatusView {
+            url: app.base_url.clone(),
+            url_source: app.url_source,
+            token_present: app.token.is_some(),
+            token_source: app.token_source,
+            keychain_disabled: app.keychain_disabled,
+            status: code,
+        })),
+        Err(err) => Err(err.with_details(json!({
+            "url": app.base_url,
+            "url_source": app.url_source,
+            "token_present": app.token.is_some(),
+            "token_source": app.token_source,
+            "keychain_disabled": app.keychain_disabled,
+            "healthy": false,
+        }))),
+    }
+}
+
+pub fn auth_status(app: &App) -> Result<Box<dyn View>, Error> {
+    Ok(Box::new(AuthStatusView {
+        url: app.base_url.clone(),
+        url_source: app.url_source,
+        token_present: app.token.is_some(),
+        token_source: app.token_source,
+        keychain_disabled: app.keychain_disabled,
+    }))
+}
+
+pub fn auth_login(token: &str) -> Result<Box<dyn View>, Error> {
+    keychain::set(token)?;
+    Ok(Box::new(AuthLoginView))
+}
+
+pub fn auth_logout() -> Result<Box<dyn View>, Error> {
+    let removed = keychain::delete()?;
+    Ok(Box::new(AuthLogoutView { removed }))
+}
+
+pub fn config_show(app: &App) -> Result<Box<dyn View>, Error> {
+    Ok(Box::new(ConfigShowView {
+        url: app.base_url.clone(),
+        url_source: app.url_source,
+        config_path: app.config_path.clone(),
+        file_url: app.file_url.clone(),
+        token_present: app.token.is_some(),
+        token_source: app.token_source,
+        keychain_disabled: app.keychain_disabled,
+    }))
+}
+
+pub fn config_path(path: &str) -> Result<Box<dyn View>, Error> {
+    Ok(Box::new(ConfigPathView {
+        config_path: path.to_string(),
+    }))
+}
+
+pub fn config_set(path: &Path, key: &str, value: &str) -> Result<Box<dyn View>, Error> {
+    if key != "url" {
+        return Err(Error::usage("The only config key is `url`."));
+    }
+    let url = config::normalize_base_url(value)?;
+    config::write_file_url(path, Some(url.clone()))?;
+    Ok(Box::new(ConfigWriteView {
+        command_name: "config.set",
+        config_path: path.display().to_string(),
+        url: Some(url),
+        removed: None,
+    }))
+}
+
+pub fn config_unset(path: &Path, key: &str) -> Result<Box<dyn View>, Error> {
+    if key != "url" {
+        return Err(Error::usage("The only config key is `url`."));
+    }
+    let removed = if path.exists() {
+        config::write_file_url(path, None)?
+    } else {
+        false
+    };
+    Ok(Box::new(ConfigWriteView {
+        command_name: "config.unset",
+        config_path: path.display().to_string(),
+        url: None,
+        removed: Some(removed),
+    }))
+}
+
+pub fn load_runtime_url(
+    flag: Option<&str>,
+    env_url: Option<&str>,
+    path: &Path,
+    read_file: bool,
+) -> Result<(ResolvedUrl, Option<String>), Error> {
+    let file_url = if read_file {
+        config::read_file_url(path)?
+    } else {
+        None
+    };
+    let resolved = config::resolve_url(flag, env_url, file_url.as_deref())?;
+    Ok((resolved, file_url))
+}
+
+fn same_destination(existing: Link, target: &str, dry_run: bool) -> Result<Box<dyn View>, Error> {
+    if existing.target_url != target {
+        return Err(destination_mismatch(&existing, target));
+    }
+    Ok(Box::new(CreateView {
+        dry_run,
+        existed: true,
+        link: Some(existing),
+        request: None,
+    }))
+}
+
+fn destination_mismatch(existing: &Link, requested: &str) -> Error {
+    Error::conflict(format!(
+        "Slug '{}' already points at a different destination.",
+        existing.slug
+    ))
+    .with_details(json!({
+        "slug": existing.slug,
+        "existing_id": existing.id,
+        "existing_target_url": existing.target_url,
+        "existing_short_url": existing.short_url,
+        "requested_target_url": requested,
+    }))
+}
+
+fn attach_slug(err: Error, slug: Option<&str>) -> Error {
+    let Some(slug) = slug else {
+        return err;
+    };
+    err.with_details(json!({ "slug": slug }))
+}
+
+fn create_request(target: &str, slug: Option<&str>) -> RequestPreview {
+    let mut body = serde_json::Map::new();
+    body.insert("targetURL".into(), json!(target));
+    if let Some(slug) = slug {
+        body.insert("slug".into(), json!(slug));
+    }
+    RequestPreview {
+        method: "POST",
+        path: "/api/links".into(),
+        body: serde_json::Value::Object(body),
+    }
+}
+
+fn confirm_delete(app: &App, link: &Link) -> Result<bool, Error> {
+    if app.yes {
+        return Ok(true);
+    }
+    if app.non_interactive || !app.stdin_is_terminal || app.token_from_stdin {
+        return Err(Error::confirmation(format!(
+            "Refusing to delete '{}' without --yes because winks will not prompt. Pass --yes to delete it.",
+            link.slug
+        )));
+    }
+    eprint!("Delete {} ({})? [y/N] ", link.short_url, link.target_url);
+    std::io::Write::flush(&mut std::io::stderr()).map_err(Error::io)?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(Error::io)?;
+    let answer = line.trim();
+    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
+}
+
+fn resolve(app: &App, name: &str) -> Result<Link, Error> {
+    match classify_link_ref(name)? {
+        LinkRef::Id(id) => authed(app)?.get(&id),
+        LinkRef::Slug(slug) => find_slug_required(app, &slug),
+    }
+}
+
+fn find_slug(app: &App, slug: &str) -> Result<Option<Link>, Error> {
+    let links = authed(app)?.list()?;
+    Ok(links.into_iter().find(|link| link.slug == slug))
+}
+
+fn find_slug_required(app: &App, slug: &str) -> Result<Link, Error> {
+    find_slug(app, slug)?.ok_or_else(|| {
+        Error::not_found(format!("No link with slug '{slug}'."))
+            .with_details(json!({ "slug": slug }))
+    })
+}
+
+fn authed(app: &App) -> Result<Client, Error> {
+    let token = app
+        .token
+        .clone()
+        .filter(|token| !token.is_empty())
+        .ok_or_else(no_token)?;
+    Client::new(&app.base_url, Some(token), app.timeout, app.retries)
+}
+
+fn anonymous(app: &App) -> Result<Client, Error> {
+    Client::new(&app.base_url, None, app.timeout, app.retries)
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            return Err(Error::usage(format!(
+                "Directory does not exist: {}",
+                parent.display()
+            )));
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("qr.svg");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+    if let Err(err) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::io(err));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::io(err));
+    }
+    Ok(())
+}
