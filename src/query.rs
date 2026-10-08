@@ -75,7 +75,12 @@ fn compare_links(left: &Link, right: &Link, sort: SortKey, order: SortOrder) -> 
 
 fn created_key(link: &Link) -> (i8, i64, String) {
     match DateTime::parse_from_rfc3339(&link.created_at) {
-        Ok(parsed) => (0, parsed.timestamp_micros(), link.id.clone()),
+        Ok(parsed) => {
+            let nanos = parsed
+                .timestamp_nanos_opt()
+                .unwrap_or_else(|| parsed.timestamp_micros().saturating_mul(1_000));
+            (0, nanos, link.id.clone())
+        }
         Err(_) => (1, 0, link.created_at.clone()),
     }
 }
@@ -171,5 +176,36 @@ mod tests {
         assert_eq!(listed.links[0].id, "D");
         assert_eq!(listed.links[1].id, "A");
         assert_eq!(listed.links.last().unwrap().id, "C");
+    }
+
+    #[test]
+    fn created_sort_keeps_nanosecond_order() {
+        let links = vec![
+            link(
+                "B",
+                "b",
+                "https://example.com/b",
+                "2026-10-08T16:06:24.848415852Z",
+                0,
+            ),
+            link(
+                "A",
+                "a",
+                "https://example.com/a",
+                "2026-10-08T16:06:24.848415853Z",
+                0,
+            ),
+        ];
+        let query = ListQuery {
+            slug: None,
+            target: None,
+            sort: SortKey::Created,
+            order: SortOrder::Asc,
+            limit: None,
+        };
+        let listed = apply_list_query(links, &query);
+        assert_eq!(created_key(&listed.links[0]).0, 0);
+        assert_eq!(listed.links[0].id, "B");
+        assert_eq!(listed.links[1].id, "A");
     }
 }
