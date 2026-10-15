@@ -1,5 +1,9 @@
 # winks
 
+[![CI](https://github.com/WillCraig/winks-cli/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WillCraig/winks-cli/actions/workflows/ci.yml)
+
+Server: [winks-LTS](https://github.com/WillCraig/winks-LTS). Remote servers must use https; plain http is accepted only for localhost.
+
 Command-line client for the [Winks](https://willc.pro) link shortener. It creates, lists, updates, and deletes short links, and it prints click counts and SVG QR codes.
 
 The same interface is meant for people and for agents. Every command has a stable JSON schema, a machine-readable error code, and a documented exit status. The admin token is stored in the OS keychain and is never printed.
@@ -179,3 +183,7 @@ GitHub Actions runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets` 
 - The client does not follow redirects, so a bearer token stays on the origin you configured.
 - `winks open` loads the short URL in a browser and the server counts a click.
 - `GET /qr/:slug` and `GET /health` are public.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under MIT, see [LICENSE](LICENSE).
