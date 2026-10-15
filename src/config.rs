@@ -114,6 +114,11 @@ pub fn normalize_base_url(raw: &str) -> Result<String, Error> {
     if url.host_str().is_none() {
         return Err(Error::validation("Server URL is missing a host."));
     }
+    if url.scheme() == "http" && !is_loopback_host(&url) {
+        return Err(Error::validation(
+            "Server URL must use https; plain http is only allowed for localhost.",
+        ));
+    }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::validation(
             "Server URL must not include credentials. Pass the admin token separately.",
@@ -131,6 +136,15 @@ pub fn normalize_base_url(raw: &str) -> Result<String, Error> {
     url.set_query(None);
     url.set_fragment(None);
     Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+fn is_loopback_host(url: &reqwest::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 fn nonempty(value: Option<&str>) -> Option<&str> {
@@ -230,6 +244,15 @@ mod tests {
         assert!(normalize_base_url("https://willc.pro/winks").is_err());
         assert!(normalize_base_url("ftp://willc.pro").is_err());
         assert!(normalize_base_url("https://willc.pro?q=1").is_err());
+    }
+
+    #[test]
+    fn plain_http_is_only_allowed_for_loopback() {
+        assert!(normalize_base_url("http://willc.pro").is_err());
+        assert!(normalize_base_url("http://10.0.0.5:8080").is_err());
+        assert!(normalize_base_url("http://localhost:8080").is_ok());
+        assert!(normalize_base_url("http://127.0.0.1:8080").is_ok());
+        assert!(normalize_base_url("http://[::1]:8080").is_ok());
     }
 
     #[test]
