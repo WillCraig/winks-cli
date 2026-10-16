@@ -10,23 +10,49 @@ The same interface is meant for people and for agents. Every command has a stabl
 
 ## Install
 
-From a clone:
-
-```sh
-cargo install --locked --path .
-```
-
-Release archives for macOS (Apple silicon and Intel) and Linux (`x86_64`, glibc from the GitHub `ubuntu-latest` runner) are attached to [GitHub Releases](https://github.com/WillCraig/winks-cli/releases) when a `v*` tag is pushed. Each archive contains `winks`, `README.md`, and `LICENSE`, plus a `.sha256` file. `SHA256SUMS` lists every archive.
-
-```sh
-tar -xzf winks-aarch64-apple-darwin.tar.gz
-sudo install -m 755 winks /usr/local/bin/winks
-```
-
-A Homebrew formula template lives in [`packaging/homebrew/winks.rb`](packaging/homebrew/winks.rb). It is not a published tap. After the first release, copy it into `WillCraig/homebrew-winks` as `Formula/winks.rb`, replace the placeholder checksums with the values from `SHA256SUMS`, and install with:
+### Homebrew (macOS and Linux)
 
 ```sh
 brew install WillCraig/winks/winks
+```
+
+Upgrade with `brew upgrade winks`. The formula installs shell completions for bash, zsh, and fish.
+
+### Install script (Linux servers, CI, macOS without Homebrew)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/WillCraig/winks-cli/main/install.sh | sh
+```
+
+The script detects your OS and CPU, downloads the matching archive from the latest [GitHub Release](https://github.com/WillCraig/winks-cli/releases), checks it against `SHA256SUMS`, and installs `winks` to `~/.local/bin`. It needs `curl` (or `wget`), `tar`, and `sha256sum` (or `shasum`). It never uses `sudo`.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `WINKS_VERSION` | latest release | Install a specific tag, e.g. `v0.1.0`. |
+| `WINKS_INSTALL_DIR` | `~/.local/bin` | Install somewhere else. |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/WillCraig/winks-cli/main/install.sh | WINKS_VERSION=v0.1.0 WINKS_INSTALL_DIR=/usr/local/bin sh
+```
+
+To upgrade, run the script again. To uninstall, delete the binary (`rm ~/.local/bin/winks`), then optionally the config file (`winks config path`) and the keychain item (`winks auth logout`).
+
+### Manual download
+
+Each release has archives for macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) and Linux glibc (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`). Each archive contains `winks`, `README.md`, and `LICENSE`. `SHA256SUMS` lists every archive.
+
+```sh
+curl -fsSLO https://github.com/WillCraig/winks-cli/releases/latest/download/winks-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/WillCraig/winks-cli/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf winks-x86_64-unknown-linux-gnu.tar.gz
+install -m 755 winks ~/.local/bin/winks
+```
+
+### From source
+
+```sh
+cargo install --locked --git https://github.com/WillCraig/winks-cli
 ```
 
 ## Quickstart
@@ -93,6 +119,25 @@ winks config unset url
 The config file is `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Support/winks/config.toml` on macOS. `WINKS_CONFIG` overrides the path. The file mode is `0600`.
 
 `url_source` is `flag`, `env`, `config`, or `default`.
+
+### Headless Linux servers
+
+A server usually has no desktop keychain (no Secret Service daemon), so `winks auth login` will fail there. Use `WINKS_TOKEN` instead and keep it in a file only your user can read:
+
+```sh
+install -d -m 700 ~/.config/winks
+umask 077
+read -rs WINKS_TOKEN && printf 'WINKS_TOKEN=%s\n' "$WINKS_TOKEN" > ~/.config/winks/env && unset WINKS_TOKEN
+winks config set url https://willc.pro
+```
+
+Load it only when you need it, so it is not exported to every process in your shell:
+
+```sh
+env $(cat ~/.config/winks/env) WINKS_DISABLE_KEYCHAIN=1 winks list
+```
+
+For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file and set `WINKS_DISABLE_KEYCHAIN=1`. `winks auth status` should report `token_source: env`. The token is never printed in output or errors, and its Debug form is redacted.
 
 ## Commands
 
