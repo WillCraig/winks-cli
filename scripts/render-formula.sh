@@ -4,7 +4,6 @@
 set -eu
 tag="$1"
 sums="$2"
-version="${tag#v}"
 sha() {
   s="$(awk -v f="winks-$1.tar.gz" '$2 == f || $2 == "*"f { print $1 }' "$sums")"
   [ -n "$s" ] || { echo "missing winks-$1.tar.gz in $sums" >&2; exit 1; }
@@ -15,7 +14,6 @@ cat <<RUBY
 class Winks < Formula
   desc "Command-line client for the Winks link shortener"
   homepage "https://github.com/WillCraig/winks-cli"
-  version "${version}"
   license "MIT"
 
   on_macos do
