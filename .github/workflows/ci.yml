@@ -12,13 +12,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+  # macOS checks run on the self-hosted runner on Will's Mac, never on
+  # GitHub's billed macOS runners.
+  macos:
+    name: macos (self-hosted)
+    runs-on: [self-hosted, macOS, ARM64, winks-cli]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        # Use the Mac's existing rustup install. Don't change its default.
+        run: |
+          rustup component add rustfmt clippy
+          cargo --version
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --all-targets
+
+  # GitHub-hosted Linux minutes are billed while the repo is private, so this
+  # job only runs once the repo is public (where standard runners are free).
+  linux:
+    name: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -27,7 +49,6 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libdbus-1-dev
 
       - name: Format
