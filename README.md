@@ -2,11 +2,51 @@
 
 [![CI](https://github.com/WillCraig/winks-cli/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WillCraig/winks-cli/actions/workflows/ci.yml)
 
-Server: [winks-LTS](https://github.com/WillCraig/winks-LTS). Remote servers must use https; plain http is accepted only for localhost.
+Server: [winks-LTS](https://github.com/WillCraig/winks-LTS). iOS app: [winks-ios](https://github.com/WillCraig/winks-ios). Remote servers must use https; plain http is accepted only for localhost.
 
 Command-line client for the [Winks](https://willc.pro) link shortener. It creates, lists, updates, and deletes short links, and it prints click counts and SVG QR codes.
 
 The same interface is meant for people and for agents. Every command has a stable JSON schema, a machine-readable error code, and a documented exit status. The admin token is stored in the OS keychain and is never printed.
+
+## How the pieces connect
+
+Winks is one server and several clients of that server's HTTP API. This repo is only the command-line client; it does not store links itself.
+
+| Piece | Repo | Role |
+| --- | --- | --- |
+| Server (Go + SQLite, plus the web admin dashboard) | [winks-LTS](https://github.com/WillCraig/winks-LTS) | Owns the link data. Exposes the bearer-protected management API under `/api/links`, public redirects at `/:slug`, `GET /health`, and `GET /qr/:slug`. In production it is served at `https://willc.pro`. |
+| Rust CLI (this repo) | [winks-cli](https://github.com/WillCraig/winks-cli) | Calls that API over HTTPS with the admin token as a bearer token. Filtering, sorting, and slug lookup run in the CLI. |
+| iOS app | [winks-ios](https://github.com/WillCraig/winks-ios) | A SwiftUI companion app. It is currently only a scaffold and does not call the API yet; the planned client work is tracked in [WillCraig/winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3). When implemented, it will use the same server API instead of talking to the CLI. |
+
+```text
+                         Authorization: Bearer <admin-token>
+  winks (this CLI) ─────────────────────────────────▶  Winks server (winks-LTS)
+        │        GET /health, GET /qr/:slug (public)        │  SQLite link store
+        │        /api/links, /api/links/:id (token)         │
+        │                                                     │
+        └─ winks open / a visitor opens https://willc.pro/:slug
+                                                              └─▶ 302 to the destination, one click counted
+```
+
+Concretely, for each command the CLI sends requests to one server origin (see [Authentication and config](#authentication-and-config) for how that origin is chosen; the default is `https://willc.pro`):
+
+| Server route | Token sent? | Used by |
+| --- | --- | --- |
+| `GET /health` | No | `winks health`, and the health part of `winks status` |
+| `GET /qr/:slug` | No | `winks qr` |
+| `GET /api/links` | Yes | `winks list`, `winks stats`, and looking a link up by slug |
+| `POST /api/links` | Yes | `winks create` |
+| `GET /api/links/:id` | Yes | Looking a link up by UUID |
+| `PATCH /api/links/:id` | Yes | `winks update` |
+| `DELETE /api/links/:id` | Yes | `winks delete` |
+
+A few consequences of that split:
+
+- The server has no query or get-by-slug API. The CLI fetches `GET /api/links` and then filters, sorts, and finds slugs locally. Updates and deletes then act on the link's UUID.
+- Responses carry the public `shortURL`. The CLI prints that value as-is; it never builds a short URL from the configured server origin, because the public host can differ from the API origin.
+- `winks health` proves only that the server process answers. It sends no token, so a healthy result does not prove the token works. Use `winks list` (or another authenticated command) to check that.
+- The CLI does not follow HTTP redirects. The configured URL must be the server's final origin, so the bearer token is only ever sent to that origin.
+- A standalone API spec (such as OpenAPI) does not exist yet; adding one is tracked in [WillCraig/winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3). Until then, the API table in the [winks-LTS README](https://github.com/WillCraig/winks-LTS#api) and the requests in [`src/client.rs`](src/client.rs) are the reference.
 
 ## Install
 
@@ -57,12 +97,37 @@ cargo install --locked --git https://github.com/WillCraig/winks-cli
 
 ## Quickstart
 
+Setup is: install (above), give the CLI the server's admin token, then check the connection. Get the token from whoever runs the server (see [Where the token comes from](#where-the-token-comes-from)); the examples here only ever use the `$WINKS_TOKEN` placeholder, never a real token value.
+
 ```sh
-winks auth login
+winks auth login   # prompts without echoing, then stores the token in the OS keychain
+winks health       # public liveness check; sends no token
+winks status       # resolved server URL, token source, and health
+winks list         # first authenticated call; proves the token works
+```
+
+Then manage links:
+
+```sh
 winks create https://example.com/docs --slug docs
 winks list
 winks qr docs -o docs.svg
 winks --yes delete docs
+```
+
+Without a keychain (CI, headless servers), pass the token per invocation instead of storing it:
+
+```sh
+printf '%s\n' "$WINKS_TOKEN" | winks --token-stdin list
+WINKS_DISABLE_KEYCHAIN=1 winks list   # with WINKS_TOKEN already in the environment
+```
+
+To talk to a server other than `https://willc.pro` — for example a self-hosted or local [winks-LTS](https://github.com/WillCraig/winks-LTS) instance — set the origin with `--url`, `WINKS_URL`, or the config file:
+
+```sh
+winks --url http://127.0.0.1:8080 health
+WINKS_URL=https://links.example winks health
+winks config set url https://links.example
 ```
 
 `winks --help` prints examples. `winks create --help` explains `--idempotent`.
@@ -75,7 +140,7 @@ Agents should use `--json` (or rely on the default: JSON when stdout is not a te
 winks skill
 ```
 
-The same document is `skills/winks/SKILL.md` and matches this package version (`metadata.version` and the `CLI version` line). Point an agent at that file, or have it run `winks skill`.
+The same document is [`skills/winks/SKILL.md`](skills/winks/SKILL.md) and matches this package version (`metadata.version` and the `CLI version` line). Point an agent at that file, or have it run `winks skill`. It covers the same connection and auth setup as this README, plus the JSON contract, exit codes, and retry rules in full, so agents should read it instead of scraping `--help` output.
 
 ```sh
 winks --json create https://example.com/docs --slug docs --idempotent
@@ -89,7 +154,9 @@ Non-interactive runs never prompt. `delete` then requires `--yes`. `--dry-run` i
 
 ## Authentication and config
 
-The token is never accepted as a flag, so it does not appear in the process list.
+The token is never accepted as a flag, so it does not appear in the process list. It is also never printed: not in output, not in errors, and not in debug form. Every example in this README uses the `$WINKS_TOKEN` placeholder rather than a token value; do the same in scripts, and never paste a real token into a command line, where shell history would keep it.
+
+`winks auth login` only stores the token locally in the OS keychain. It does not contact the server and does not check that the token is correct; the first authenticated command (for example `winks list`) is what validates it. A rejected token is exit 6 with HTTP status 401.
 
 | Source | Precedence |
 | --- | --- |
@@ -119,6 +186,40 @@ winks config unset url
 The config file is `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Support/winks/config.toml` on macOS. `WINKS_CONFIG` overrides the path. The file mode is `0600`.
 
 `url_source` is `flag`, `env`, `config`, or `default`.
+
+### Where the token comes from
+
+The CLI does not create tokens, and it calls no login or token-issuing endpoint: every authenticated request simply sends the configured value as a bearer token. That value is the single admin token configured on the server, shared by every bearer-authenticated client of that server.
+
+On a [winks-LTS](https://github.com/WillCraig/winks-LTS) server it is the `WILLINKS_ADMIN_TOKEN` environment variable: the server setup generates one value (locally with `openssl rand -hex 32`; the production bootstrap generates it and prints it once) and the server operator keeps it in the server's environment file. See [Run locally](https://github.com/WillCraig/winks-LTS#run-locally) and the deployment notes in that repo. To use this CLI against a server you do not operate, the operator has to give you that value through a private channel.
+
+Once you have it, hand it to the CLI exactly once, in a way that does not put it on a command line: type it at the hidden `winks auth login` prompt, or pipe it in from a variable with `--token-stdin` as above. From then on the keychain copy (service `winks-admin-token`, account `winks`) is what authenticated commands use, unless `WINKS_TOKEN` or `--token-stdin` overrides it for an invocation.
+
+For a local server started per the winks-LTS README, the same exported value works for both sides:
+
+```sh
+WINKS_URL=http://127.0.0.1:8080 WINKS_TOKEN="$WILLINKS_ADMIN_TOKEN" winks list
+```
+
+That example only copies one placeholder variable into another. It assumes `WILLINKS_ADMIN_TOKEN` is already set in your shell (for example by exporting the server's `.env`); never replace it with the literal token.
+
+### Rotating the token
+
+Rotation happens on the server: the operator sets a new `WILLINKS_ADMIN_TOKEN` value and restarts the service by whatever route that deployment uses. The server compares the bearer token exactly against that single configured value, so the old value stops working as soon as the server runs with the new one. Changing the token also invalidates web dashboard sessions (see the [winks-LTS](https://github.com/WillCraig/winks-LTS) admin dashboard notes).
+
+Nothing on the CLI side detects a rotation in advance, and there is no overlap window for two tokens. After a rotation:
+
+- Authenticated commands fail with exit 6 and HTTP status 401. `winks health` still succeeds, because it sends no token; `winks auth status` still reports a token as present, because it only reports the local source.
+- Do not retry the old token. Replace the stored copy on each machine and user account that has one; the CLI keeps no central record of where copies live:
+
+  ```sh
+  winks auth login   # enter the new token at the prompt; this overwrites the stored item
+  winks list         # confirm the new token is accepted
+  ```
+
+  Or non-interactively: `printf '%s\n' "$WINKS_TOKEN" | winks auth login --token-stdin`, with `$WINKS_TOKEN` holding the new value.
+- Where the CLI runs without a keychain, update the `WINKS_TOKEN` value where it actually lives instead: the CI secret, the systemd `EnvironmentFile=`, or the `0600` env file described under [Headless Linux servers](#headless-linux-servers).
+- `winks auth logout` only deletes the local keychain copy. It does not revoke or change the server token, so logging out everywhere is not a substitute for rotating on the server if the token leaked.
 
 ### Headless Linux servers
 
@@ -232,3 +333,5 @@ GitHub Actions runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets` 
 ## Contributing and security
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under MIT, see [LICENSE](LICENSE).
+
+Related: the [winks-LTS](https://github.com/WillCraig/winks-LTS) server this CLI talks to, the [winks-ios](https://github.com/WillCraig/winks-ios) companion app, and the planned shared API spec in [WillCraig/winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3).
