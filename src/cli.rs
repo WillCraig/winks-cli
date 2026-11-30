@@ -74,7 +74,7 @@ struct Cli {
     #[arg(long, global = true)]
     dry_run: bool,
 
-    /// Retry idempotent GETs on network errors and HTTP 502, 503, and 504.
+    /// Retry idempotent GETs and updates on network errors and HTTP 502, 503, and 504.
     #[arg(long, global = true, value_name = "N", default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=8))]
     retries: u32,
 
@@ -601,5 +601,7 @@ mod tests {
                 "skill omits reserved slug {slug}"
             );
         }
+        assert!(SKILL_MD.contains("`update` (PATCH)"));
+        assert!(SKILL_MD.contains("POST and DELETE are not retried"));
     }
 }
