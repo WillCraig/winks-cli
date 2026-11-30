@@ -77,7 +77,7 @@ winks get LINK
 winks update LINK TARGET          # alias: edit
 winks delete LINK                 # requires --yes when it cannot prompt
 winks stats [LINK]                # alias: clicks
-winks qr LINK [-o FILE]
+winks qr LINK [-o FILE] [--terminal]
 winks open LINK                   # browser; counts a click
 winks resolve LINK                # HEAD the public short URL; does not count a click
 winks copy LINK
@@ -85,7 +85,7 @@ winks health
 winks status [--auth]             # --auth proves the token; plain status does not send it
 ```
 
-`LINK` is a hyphenated UUID or a slug. UUIDs are 36 characters, `8-4-4-4-12` hex. Anything else must be a valid slug. Slugs are case-sensitive. `get`, `update`, `delete`, `stats`, `open`, and `copy` need the admin token. `qr SLUG` is public; a token is used only to attach the link record. `qr UUID` needs the token.
+`LINK` is a hyphenated UUID or a slug. UUIDs are 36 characters, `8-4-4-4-12` hex. Anything else must be a valid slug. Slugs are case-sensitive. `get`, `update`, `delete`, `stats`, `open`, and `copy` need the admin token. `qr SLUG` is public; a token is used only to attach the link record. `qr UUID` needs the token. `qr LINK --terminal` also needs the token, because it encodes `link.shortURL` and does not invent that URL from the API origin.
 
 `list` filters and sorts on the client. The server returns every link, newest first, and has no query API.
 
@@ -139,10 +139,10 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | `update` | `dry_run`, `link`, optional `request`. On a dry run, `link` is the current row and `request` is the PATCH. |
 | `delete` | `dry_run`, `deleted`, `cancelled`, `link` |
 | `stats` | `total_clicks`, `returned`, `links` |
-| `qr` | `slug`, `bytes`, optional `link`, and either `path` or `svg` |
+| `qr` | Server SVG: `slug`, `bytes`, optional `link`, and either `path` or `svg`. `--terminal`: `rendering` is `terminal`, `qr` is the Unicode text, optional `link`. No `svg`. |
 | `open` | `dry_run`, `opened`, `link` |
 | `resolve` | `dry_run`, `link`, and on a real HEAD, `status` and `location` |
-| `copy` | `dry_run`, `copied`, `link` |
+| `copy` | `dry_run`, `copied`, `osc52`, `link` |
 | `health` | `url`, `healthy`, `status` |
 | `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `healthy`, `status`. `authorized` is present only for `status --auth`. |
 | `auth.status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled` |
@@ -158,6 +158,10 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 Quiet mode prints the short URL and nothing else. It prints nothing when there is no short URL (dry-run create of a new slug, health, a cancelled delete). A delete prints the short URL only when `deleted` is true. Prefer `--json` when the exit details matter.
 
 `winks qr SLUG` on a terminal writes raw SVG to stdout. In JSON mode, or when stdout is not a terminal, the SVG is the `svg` string unless `-o FILE` is set. `-o` writes the file and omits `svg`.
+
+`winks qr LINK --terminal` prints a Unicode QR of `link.shortURL` for a phone pointed at the terminal. The code uses medium error correction and a four-module quiet zone. It does not download the server SVG. JSON sets `rendering` to `terminal` and puts the Unicode in `qr`. `--terminal` cannot be combined with `-o`.
+
+`winks copy` still tries the desktop clipboard (`pbcopy`, `clip`, or `wl-copy` then `xclip`). When stdout is a terminal it also writes an OSC 52 sequence (`ESC ] 52 ; c ; <base64> BEL`). Inside tmux (`TMUX` is set) the sequence is wrapped so tmux will pass it through. The sequence is written before human-readable output, and to stderr in JSON mode so stdout stays one JSON object. `copied` is true when the desktop tool succeeded. `osc52` is true when the sequence was written. If the desktop tool is missing and stdout is not a terminal, the command exits 9 and the message points at `link.shortURL`. A terminal that ignores OSC 52 still exits 0 when the desktop copy succeeded. A missing desktop tool on a terminal still exits 0, with `copied` false and `osc52` true.
 
 ## Exit codes
 

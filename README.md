@@ -252,10 +252,10 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks update LINK TARGET` | Change the destination. Alias: `edit`. |
 | `winks delete LINK` | Delete a link. Requires `--yes` when it cannot prompt. |
 | `winks stats [LINK]` | Click counts for one link, or every link. Alias: `clicks`. |
-| `winks qr LINK [-o FILE]` | SVG QR code of the short URL. |
+| `winks qr LINK [-o FILE] [--terminal]` | SVG QR code of the short URL, or a Unicode QR with `--terminal`. |
 | `winks open LINK` | Open the short URL in a browser. This counts a click. |
 | `winks resolve LINK` | HEAD the public short URL and print the redirect. This does not count a click. |
-| `winks copy LINK` | Copy the short URL to the clipboard. |
+| `winks copy LINK` | Copy the short URL. On a terminal, also emit OSC 52. |
 | `winks health` | `GET /health`. Liveness only. |
 | `winks status [--auth]` | Resolved URL, token source, and health. `--auth` also proves the token. |
 | `winks auth login\|logout\|status` | Keychain token. |
@@ -269,7 +269,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 
 Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--non-interactive`, `-y`/`--yes`, `--dry-run`, `--retries N` (0–8, default 0), `--timeout SECS` (1–300, default 20), `--url`, `--token-stdin`.
 
-`get`, `stats`, `qr`, `copy`, and `resolve` do not count a click. `open` does. `resolve` loads the link, then sends `HEAD` to `link.shortURL` with no bearer token and without following redirects. It prints the HTTP status and `Location`. `--dry-run` returns the link and performs no HEAD. A missing `Location`, or any status other than 302, is exit 8 and puts `status`, `location`, and `link` in `details`. Public QR and health requests do not send the token. `qr UUID` looks up the link first and needs the token. Redirects are not followed, so `--url` must be the final `https` origin.
+`get`, `stats`, `qr`, `copy`, and `resolve` do not count a click. `open` does. `resolve` loads the link, then sends `HEAD` to `link.shortURL` with no bearer token and without following redirects. It prints the HTTP status and `Location`. `--dry-run` returns the link and performs no HEAD. A missing `Location`, or any status other than 302, is exit 8 and puts `status`, `location`, and `link` in `details`. Public QR and health requests do not send the token. `qr UUID` looks up the link first and needs the token. `qr LINK --terminal` prints a Unicode QR of `link.shortURL` (medium error correction, four-module border) and does not download the server SVG, so it needs the token too. `copy` tries the desktop clipboard and, when stdout is a terminal, also emits an OSC 52 sequence. A missing desktop tool with stdout redirected stays exit 9. Redirects are not followed, so `--url` must be the final `https` origin.
 
 Retries apply to idempotent GETs (`health`, `list`, `get`, `stats`, `qr`, the reads inside `status`, including the `HEAD /api/links` from `status --auth` and its GET fallback, and the public HEAD from `resolve`) and to `update` (PATCH) on connection failures, timeouts, and HTTP 502, 503, and 504. POST and DELETE are not retried.
 

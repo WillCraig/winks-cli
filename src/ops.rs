@@ -11,9 +11,10 @@ use crate::keychain;
 use crate::model::{Link, RequestPreview};
 use crate::output::{
     AuthLoginView, AuthLogoutView, AuthStatusView, ConfigPathView, ConfigShowView, ConfigWriteView,
-    CopyView, CreateView, DeleteView, GetView, HealthView, ListView, OpenView, QrView, ResolveView,
-    StatsView, StatusView, UpdateView, View,
+    CopyView, CreateView, DeleteView, GetView, HealthView, ListView, OpenView, QrBody, QrView,
+    ResolveView, StatsView, StatusView, UpdateView, View,
 };
+use crate::qr_render;
 use crate::query::{apply_list_query, ListQuery};
 use crate::system;
 use crate::validate::{classify_link_ref, validate_slug, validate_target_url, LinkRef};
@@ -28,6 +29,7 @@ pub struct App {
     pub yes: bool,
     pub non_interactive: bool,
     pub stdin_is_terminal: bool,
+    pub stdout_is_terminal: bool,
     pub token_from_stdin: bool,
     pub retries: u32,
     pub timeout: Duration,
@@ -165,7 +167,27 @@ pub fn stats(app: &App, name: Option<&str>) -> Result<Box<dyn View>, Error> {
     Ok(Box::new(StatsView { links }))
 }
 
-pub fn qr(app: &App, name: &str, output_file: Option<&Path>) -> Result<Box<dyn View>, Error> {
+pub fn qr(
+    app: &App,
+    name: &str,
+    output_file: Option<&Path>,
+    terminal: bool,
+) -> Result<Box<dyn View>, Error> {
+    if terminal {
+        if output_file.is_some() {
+            return Err(Error::usage(
+                "`--terminal` prints a Unicode QR and cannot be combined with `-o`.",
+            ));
+        }
+        let link = resolve(app, name)?;
+        let text = qr_render::terminal_qr(&link.short_url)?;
+        let slug = link.slug.clone();
+        return Ok(Box::new(QrView {
+            slug,
+            link: Some(link),
+            body: QrBody::Terminal(text),
+        }));
+    }
     let (slug, link) = match classify_link_ref(name)? {
         LinkRef::Id(id) => {
             let link = authed(app)?.get(&id)?;
@@ -191,9 +213,11 @@ pub fn qr(app: &App, name: &str, output_file: Option<&Path>) -> Result<Box<dyn V
     Ok(Box::new(QrView {
         slug,
         link,
-        svg,
-        path,
-        bytes: bytes.len(),
+        body: QrBody::Svg {
+            svg,
+            path,
+            bytes: bytes.len(),
+        },
     }))
 }
 
@@ -264,13 +288,19 @@ pub fn copy(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
         return Ok(Box::new(CopyView {
             dry_run: true,
             copied: false,
+            sequence: None,
             link,
         }));
     }
-    system::copy_text(&link.short_url)?;
+    let delivery = system::deliver_copy(
+        &link.short_url,
+        app.stdout_is_terminal,
+        std::env::var_os("TMUX").is_some(),
+    )?;
     Ok(Box::new(CopyView {
         dry_run: false,
-        copied: true,
+        copied: delivery.copied,
+        sequence: delivery.sequence,
         link,
     }))
 }
