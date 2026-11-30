@@ -982,3 +982,44 @@ async fn resolve_treats_a_non_302_or_missing_location_as_a_server_error() {
         "https://example.com/docs"
     );
 }
+
+#[tokio::test]
+async fn reserved_slugs_fail_locally_and_send_no_request() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    for slug in [
+        "winks",
+        "ASSETS",
+        "sitemap.xml",
+        "index.html",
+        "icon-32.png",
+        "icon-192.png",
+        "icon-512.png",
+        "og-image.png",
+        "apple-touch-icon.png",
+        "site.webmanifest",
+        "favicon.svg",
+        "og.png",
+    ] {
+        let rejected = execute(authed(&server.uri()).args([
+            "--json",
+            "create",
+            "https://example.com/docs",
+            "--slug",
+            slug,
+        ]));
+        assert_eq!(rejected.code, 3, "{slug}: {}", rejected.stderr);
+        let rejected = json_value(&rejected.stderr);
+        assert_eq!(rejected["code"], "validation", "{slug}");
+        assert_eq!(rejected["message"], "Invalid slug: reserved", "{slug}");
+        assert!(rejected.get("status").is_none(), "{slug}");
+    }
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "a reserved slug must not reach the server"
+    );
+}
