@@ -9,6 +9,7 @@ mod keychain;
 mod model;
 mod ops;
 mod output;
+mod qr_render;
 mod query;
 mod system;
 mod token;

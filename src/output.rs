@@ -36,27 +36,49 @@ pub trait View {
     fn raw_bytes(&self, _format: OutputFormat) -> Option<Vec<u8>> {
         None
     }
+    fn stdout_prefix(&self, _format: OutputFormat) -> Option<&str> {
+        None
+    }
+    fn stderr_prefix(&self, _format: OutputFormat) -> Option<&str> {
+        None
+    }
 }
 
 pub fn render(view: &dyn View, format: OutputFormat) -> Result<Rendered, Error> {
-    if let Some(text) = view.verbatim() {
-        return Ok(text_block(text));
-    }
-    if let Some(bytes) = view.raw_bytes(format) {
-        return Ok(Rendered::Bytes(bytes));
-    }
-    match format {
-        OutputFormat::Json => Ok(text_block(
-            &serde_json::to_string(&envelope(view)).map_err(|err| {
-                Error::io(io::Error::other(format!("Could not encode JSON: {err}")))
-            })?,
-        )),
-        OutputFormat::Plain => Ok(text_block(&view.plain())),
-        OutputFormat::Table => Ok(text_block(&view.table())),
-        OutputFormat::Quiet => match view.quiet_line() {
-            Some(line) => Ok(text_block(&line)),
-            None => Ok(Rendered::Empty),
-        },
+    let rendered = if let Some(text) = view.verbatim() {
+        text_block(text)
+    } else if let Some(bytes) = view.raw_bytes(format) {
+        Rendered::Bytes(bytes)
+    } else {
+        match format {
+            OutputFormat::Json => {
+                text_block(&serde_json::to_string(&envelope(view)).map_err(|err| {
+                    Error::io(io::Error::other(format!("Could not encode JSON: {err}")))
+                })?)
+            }
+            OutputFormat::Plain => text_block(&view.plain()),
+            OutputFormat::Table => text_block(&view.table()),
+            OutputFormat::Quiet => match view.quiet_line() {
+                Some(line) => text_block(&line),
+                None => Rendered::Empty,
+            },
+        }
+    };
+    Ok(with_stdout_prefix(rendered, view.stdout_prefix(format)))
+}
+
+fn with_stdout_prefix(rendered: Rendered, prefix: Option<&str>) -> Rendered {
+    let Some(prefix) = prefix else {
+        return rendered;
+    };
+    match rendered {
+        Rendered::Text(text) => Rendered::Text(format!("{prefix}{text}")),
+        Rendered::Bytes(bytes) => {
+            let mut out = prefix.as_bytes().to_vec();
+            out.extend_from_slice(&bytes);
+            Rendered::Bytes(out)
+        }
+        Rendered::Empty => text_block(prefix),
     }
 }
 
@@ -522,12 +544,19 @@ impl View for StatsView {
     }
 }
 
+pub enum QrBody {
+    Svg {
+        svg: String,
+        path: Option<String>,
+        bytes: usize,
+    },
+    Terminal(String),
+}
+
 pub struct QrView {
     pub slug: String,
     pub link: Option<Link>,
-    pub svg: String,
-    pub path: Option<String>,
-    pub bytes: usize,
+    pub body: QrBody,
 }
 
 impl View for QrView {
@@ -537,14 +566,22 @@ impl View for QrView {
     fn json_body(&self) -> Value {
         let mut map = Map::new();
         map.insert("slug".into(), Value::String(self.slug.clone()));
-        map.insert("bytes".into(), Value::from(self.bytes));
         if let Some(link) = &self.link {
             map.insert("link".into(), link_value(link));
         }
-        if let Some(path) = &self.path {
-            map.insert("path".into(), Value::String(path.clone()));
-        } else {
-            map.insert("svg".into(), Value::String(self.svg.clone()));
+        match &self.body {
+            QrBody::Svg { bytes, path, svg } => {
+                map.insert("bytes".into(), Value::from(*bytes));
+                if let Some(path) = path {
+                    map.insert("path".into(), Value::String(path.clone()));
+                } else {
+                    map.insert("svg".into(), Value::String(svg.clone()));
+                }
+            }
+            QrBody::Terminal(text) => {
+                map.insert("rendering".into(), Value::String("terminal".into()));
+                map.insert("qr".into(), Value::String(text.clone()));
+            }
         }
         Value::Object(map)
     }
@@ -558,22 +595,32 @@ impl View for QrView {
         self.link.as_ref().map(|link| link.short_url.clone())
     }
     fn raw_bytes(&self, format: OutputFormat) -> Option<Vec<u8>> {
-        if self.path.is_none() && matches!(format, OutputFormat::Table | OutputFormat::Plain) {
-            Some(self.svg.as_bytes().to_vec())
-        } else {
-            None
+        if !matches!(format, OutputFormat::Table | OutputFormat::Plain) {
+            return None;
+        }
+        match &self.body {
+            QrBody::Svg { path: Some(_), .. } => None,
+            QrBody::Svg {
+                svg, path: None, ..
+            } => Some(svg.as_bytes().to_vec()),
+            QrBody::Terminal(text) => Some(text.as_bytes().to_vec()),
         }
     }
 }
 
 impl QrView {
     fn rows(&self) -> Vec<(String, String)> {
-        let mut rows = vec![
-            ("slug".into(), self.slug.clone()),
-            ("bytes".into(), self.bytes.to_string()),
-        ];
-        if let Some(path) = &self.path {
-            rows.push(("path".into(), path.clone()));
+        let mut rows = vec![("slug".into(), self.slug.clone())];
+        match &self.body {
+            QrBody::Svg { bytes, path, .. } => {
+                rows.push(("bytes".into(), bytes.to_string()));
+                if let Some(path) = path {
+                    rows.push(("path".into(), path.clone()));
+                }
+            }
+            QrBody::Terminal(_) => {
+                rows.push(("rendering".into(), "terminal".into()));
+            }
         }
         if let Some(link) = &self.link {
             rows.extend(link_rows(link));
@@ -675,6 +722,7 @@ impl ResolveView {
 pub struct CopyView {
     pub dry_run: bool,
     pub copied: bool,
+    pub sequence: Option<String>,
     pub link: Link,
 }
 
@@ -686,8 +734,23 @@ impl View for CopyView {
         object([
             ("dry_run", Value::Bool(self.dry_run)),
             ("copied", Value::Bool(self.copied)),
+            ("osc52", Value::Bool(self.sequence.is_some())),
             ("link", link_value(&self.link)),
         ])
+    }
+    fn stdout_prefix(&self, format: OutputFormat) -> Option<&str> {
+        match format {
+            OutputFormat::Json => None,
+            OutputFormat::Table | OutputFormat::Plain | OutputFormat::Quiet => {
+                self.sequence.as_deref()
+            }
+        }
+    }
+    fn stderr_prefix(&self, format: OutputFormat) -> Option<&str> {
+        match format {
+            OutputFormat::Json => self.sequence.as_deref(),
+            OutputFormat::Table | OutputFormat::Plain | OutputFormat::Quiet => None,
+        }
     }
     fn plain(&self) -> String {
         rows_plain(&self.rows())
@@ -705,6 +768,7 @@ impl CopyView {
         let mut rows = vec![
             ("dry_run".into(), self.dry_run.to_string()),
             ("copied".into(), self.copied.to_string()),
+            ("osc52".into(), self.sequence.is_some().to_string()),
         ];
         rows.extend(link_rows(&self.link));
         rows
@@ -1089,6 +1153,31 @@ mod tests {
         };
         let rendered = render(&view, OutputFormat::Quiet).unwrap();
         assert!(matches!(rendered, Rendered::Text(text) if text == "https://willc.pro/docs\n"));
+    }
+
+    #[test]
+    fn copy_osc52_stays_out_of_the_json_object() {
+        let sequence = "\u{1b}]52;c;abc\u{7}";
+        let view = CopyView {
+            dry_run: false,
+            copied: true,
+            sequence: Some(sequence.to_string()),
+            link: sample_link(),
+        };
+        let rendered = render(&view, OutputFormat::Json).unwrap();
+        let Rendered::Text(text) = rendered else {
+            panic!("expected text");
+        };
+        assert!(!text.contains('\u{1b}'));
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["osc52"], true);
+        assert_eq!(view.stderr_prefix(OutputFormat::Json), Some(sequence));
+        let table = render(&view, OutputFormat::Table).unwrap();
+        let Rendered::Text(table) = table else {
+            panic!("expected text");
+        };
+        assert!(table.starts_with(sequence));
+        assert_eq!(view.stdout_prefix(OutputFormat::Table), Some(sequence));
     }
 
     #[test]

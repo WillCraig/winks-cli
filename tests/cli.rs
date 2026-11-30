@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use assert_cmd::Command;
@@ -1223,4 +1225,221 @@ async fn update_retries_gateway_timeouts_and_leaves_post_and_delete_alone() {
         .filter(|request| request.method.as_str() == "DELETE")
         .count();
     assert_eq!(deletes, 1, "DELETE stays unretried");
+}
+
+#[tokio::test]
+async fn terminal_qr_encodes_the_short_url_and_skips_the_server_svg() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "links": [docs()]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/qr/docs"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let qr = execute(authed(&server.uri()).args(["--json", "qr", "docs", "--terminal"]));
+    assert_eq!(qr.code, 0, "{}", qr.stderr);
+    let body = json_value(&qr.stdout);
+    assert_eq!(body["rendering"], "terminal");
+    assert!(
+        body.get("svg").is_none(),
+        "terminal JSON must not carry the server SVG"
+    );
+    assert!(body.get("bytes").is_none());
+    assert_eq!(body["link"]["shortURL"], "https://willc.pro/docs");
+    let text = body["qr"].as_str().expect("qr text");
+    assert_eq!(
+        decode_terminal_qr(text),
+        "https://willc.pro/docs",
+        "unicode QR payload"
+    );
+    assert!(!text.contains(&server.uri()));
+
+    let unauthed = execute(command().env("WINKS_URL", server.uri()).args([
+        "--json",
+        "qr",
+        "docs",
+        "--terminal",
+    ]));
+    assert_eq!(unauthed.code, 6, "{}", unauthed.stderr);
+    assert_eq!(json_value(&unauthed.stderr)["code"], "unauthorized");
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let both = execute(authed(&server.uri()).args([
+        "--json",
+        "qr",
+        "docs",
+        "--terminal",
+        "-o",
+        file.path().to_str().unwrap(),
+    ]));
+    assert_eq!(both.code, 2, "{}", both.stderr);
+    assert_eq!(json_value(&both.stderr)["code"], "usage");
+}
+
+#[tokio::test]
+async fn copy_uses_a_desktop_tool_and_refuses_a_missing_one_off_a_terminal() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "links": [docs()]
+        })))
+        .mount(&server)
+        .await;
+
+    let tools = tempfile::tempdir().unwrap();
+    let sink = tools.path().join("copied.txt");
+    install_clipboard_tool(tools.path(), &sink);
+
+    let copied = execute(
+        authed(&server.uri())
+            .env("PATH", tools.path())
+            .args(["--json", "copy", "docs"]),
+    );
+    assert_eq!(copied.code, 0, "{}", copied.stderr);
+    let copied_body = json_value(&copied.stdout);
+    assert_eq!(copied_body["copied"], true);
+    assert_eq!(copied_body["osc52"], false);
+    assert!(!copied.stdout.contains('\u{1b}'));
+    assert!(!copied.stderr.contains('\u{1b}'));
+    assert_eq!(fs::read_to_string(&sink).unwrap(), "https://willc.pro/docs");
+
+    if cfg!(target_os = "linux") {
+        let xclip_dir = tempfile::tempdir().unwrap();
+        let xclip_sink = xclip_dir.path().join("copied.txt");
+        install_named_tool(xclip_dir.path(), "xclip", &xclip_sink);
+        let via_xclip = execute(
+            authed(&server.uri())
+                .env("PATH", xclip_dir.path())
+                .args(["--json", "copy", "docs"]),
+        );
+        assert_eq!(via_xclip.code, 0, "{}", via_xclip.stderr);
+        assert_eq!(
+            fs::read_to_string(&xclip_sink).unwrap(),
+            "https://willc.pro/docs"
+        );
+    }
+
+    let empty = tempfile::tempdir().unwrap();
+    let dry_run = execute(authed(&server.uri()).env("PATH", empty.path()).args([
+        "--json",
+        "--dry-run",
+        "copy",
+        "docs",
+    ]));
+    assert_eq!(dry_run.code, 0, "{}", dry_run.stderr);
+    let dry_run = json_value(&dry_run.stdout);
+    assert_eq!(dry_run["dry_run"], true);
+    assert_eq!(dry_run["copied"], false);
+    assert_eq!(dry_run["osc52"], false);
+
+    let missing = execute(
+        authed(&server.uri())
+            .env("PATH", empty.path())
+            .args(["--json", "copy", "docs"]),
+    );
+    assert_eq!(missing.code, 9, "{}", missing.stderr);
+    let missing_body = json_value(&missing.stderr);
+    assert_eq!(missing_body["code"], "unavailable");
+    assert!(missing_body["message"]
+        .as_str()
+        .unwrap()
+        .contains("link.shortURL"));
+    assert!(missing.stdout.is_empty());
+}
+
+fn install_clipboard_tool(dir: &Path, sink: &Path) {
+    let name = if cfg!(target_os = "macos") {
+        "pbcopy"
+    } else if cfg!(target_os = "windows") {
+        "clip"
+    } else {
+        "wl-copy"
+    };
+    install_named_tool(dir, name, sink);
+}
+
+fn install_named_tool(dir: &Path, name: &str, sink: &Path) {
+    let script = format!("#!/bin/sh\n/bin/cat > '{}'\n", sink.display());
+    let path = dir.join(name);
+    fs::write(&path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).unwrap();
+    }
+}
+
+fn decode_terminal_qr(image: &str) -> String {
+    let modules = modules_from_unicode(image);
+    let zone = 4;
+    assert!(
+        modules.len() > zone * 2,
+        "unicode QR is too small to include a four-module border"
+    );
+    let width = modules[0].len();
+    assert!(modules.iter().all(|row| row.len() == width));
+    for row in modules
+        .iter()
+        .take(zone)
+        .chain(modules.iter().rev().take(zone))
+    {
+        assert!(row.iter().all(|dark| !dark), "quiet-zone row was not light");
+    }
+    for row in &modules {
+        assert!(
+            row.iter().take(zone).all(|dark| !dark)
+                && row.iter().rev().take(zone).all(|dark| !dark),
+            "quiet-zone column was not light"
+        );
+    }
+    let inner = width - zone * 2;
+    let grid = rqrr::SimpleGrid::from_func(inner, |x, y| modules[y + zone][x + zone]);
+    let (meta, content) = rqrr::Grid::new(grid)
+        .decode()
+        .expect("unicode QR did not decode");
+    assert_eq!(
+        meta.ecc_level, 0,
+        "medium error correction is format-info level 0"
+    );
+    content
+}
+
+fn modules_from_unicode(image: &str) -> Vec<Vec<bool>> {
+    let lines: Vec<&str> = image.lines().filter(|line| !line.is_empty()).collect();
+    let mut rows = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let last = index + 1 == lines.len();
+        let mut top = Vec::new();
+        let mut bottom = Vec::new();
+        for symbol in line.chars() {
+            let (upper, lower) = match symbol {
+                ' ' => (false, false),
+                '\u{2584}' => (false, true),
+                '\u{2580}' => (true, false),
+                '\u{2588}' => (true, true),
+                other => panic!("unexpected QR symbol {other:?}"),
+            };
+            top.push(upper);
+            if !last {
+                bottom.push(lower);
+            }
+        }
+        rows.push(top);
+        if !last {
+            rows.push(bottom);
+        }
+    }
+    rows
 }

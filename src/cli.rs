@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ Examples:
   winks status --auth
   winks resolve docs
   winks qr docs -o docs.svg
+  winks qr docs --terminal
   winks --quiet create https://example.com --slug docs --idempotent
 
 The admin token is never accepted as a flag and is never printed.
@@ -122,13 +123,13 @@ both destinations.")]
     /// Show click counts for one link, or for every link.
     #[command(visible_alias = "clicks")]
     Stats(StatsArgs),
-    /// Download a link's SVG QR code.
+    /// Download a link's SVG QR code, or print a Unicode QR with --terminal.
     Qr(QrArgs),
     /// Open a short URL in the browser. This counts a click.
     Open(LinkArgs),
     /// Print where a short URL redirects. This does not count a click.
     Resolve(LinkArgs),
-    /// Copy a short URL to the clipboard.
+    /// Copy a short URL to the clipboard. On a terminal, also emit OSC 52.
     Copy(LinkArgs),
     /// Check GET /health. This does not check the database.
     Health,
@@ -227,6 +228,9 @@ struct QrArgs {
     /// Write the SVG to this file instead of stdout.
     #[arg(short = 'o', long = "output-file", value_name = "FILE")]
     output_file: Option<PathBuf>,
+    /// Print a Unicode QR of the short URL instead of the server SVG.
+    #[arg(long)]
+    terminal: bool,
 }
 
 struct PlatformStore;
@@ -246,19 +250,32 @@ pub fn execute() -> i32 {
     let format =
         output::resolve_format(cli.json, cli.quiet, cli.output, io::stdout().is_terminal());
     match dispatch(&cli) {
-        Ok(view) => match output::render(view.as_ref(), format)
-            .and_then(|rendered| output::write_rendered(&rendered))
-        {
-            Ok(()) => EXIT_OK,
-            Err(err) => report(err, format),
-        },
+        Ok(view) => {
+            if let Err(err) = write_sideband(view.stderr_prefix(format)) {
+                return report(err, format);
+            }
+            match output::render(view.as_ref(), format)
+                .and_then(|rendered| output::write_rendered(&rendered))
+            {
+                Ok(()) => EXIT_OK,
+                Err(err) => report(err, format),
+            }
+        }
         Err(err) => report(err, format),
     }
+}
+
+fn write_sideband(prefix: Option<&str>) -> Result<(), Error> {
+    let Some(prefix) = prefix else {
+        return Ok(());
+    };
+    io::stderr().write_all(prefix.as_bytes()).map_err(Error::io)
 }
 
 fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
     ensure_dry_run(cli)?;
     let stdin_is_terminal = io::stdin().is_terminal();
+    let stdout_is_terminal = io::stdout().is_terminal();
     let stdin_token = if cli.token_stdin {
         Some(read_stdin_token()?)
     } else {
@@ -354,6 +371,7 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         yes: cli.yes,
         non_interactive: cli.non_interactive,
         stdin_is_terminal,
+        stdout_is_terminal,
         token_from_stdin: cli.token_stdin,
         retries: cli.retries,
         timeout: Duration::from_secs(cli.timeout),
@@ -386,7 +404,7 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         Command::Update(args) => ops::update(&app, &args.link, &args.target),
         Command::Delete(args) => ops::delete(&app, &args.link),
         Command::Stats(args) => ops::stats(&app, args.link.as_deref()),
-        Command::Qr(args) => ops::qr(&app, &args.link, args.output_file.as_deref()),
+        Command::Qr(args) => ops::qr(&app, &args.link, args.output_file.as_deref(), args.terminal),
         Command::Open(args) => ops::open(&app, &args.link),
         Command::Resolve(args) => ops::resolve_redirect(&app, &args.link),
         Command::Copy(args) => ops::copy(&app, &args.link),
@@ -419,7 +437,7 @@ fn allow_keychain(command: &Command) -> bool {
         | Command::Config {
             command: ConfigCommand::Set { .. } | ConfigCommand::Unset { .. },
         } => false,
-        Command::Qr(args) => crate::validate::parse_id(&args.link).is_some(),
+        Command::Qr(args) => args.terminal || crate::validate::parse_id(&args.link).is_some(),
         _ => true,
     }
 }
@@ -603,5 +621,8 @@ mod tests {
         }
         assert!(SKILL_MD.contains("`update` (PATCH)"));
         assert!(SKILL_MD.contains("POST and DELETE are not retried"));
+        assert!(SKILL_MD.contains("OSC 52"));
+        assert!(SKILL_MD.contains("`rendering` is `terminal`"));
+        assert!(SKILL_MD.contains("`osc52`"));
     }
 }
