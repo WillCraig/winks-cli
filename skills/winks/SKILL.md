@@ -58,8 +58,8 @@ Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Sup
 | `-q`, `--quiet` | Print only the short URL. Conflicts with `--json`. |
 | `--non-interactive` | Never prompt. |
 | `-y`, `--yes` | Skip the delete confirmation. |
-| `--dry-run` | Do not mutate. Valid for `create`, `update`, `delete`, `open`, and `copy`. Reads may still run. |
-| `--retries N` | Retry idempotent GETs, and the HEAD from `status --auth`, on network errors and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. Mutations are not retried. |
+| `--dry-run` | Do not mutate. Valid for `create`, `update`, `delete`, `open`, `copy`, and `resolve`. Reads may still run. `resolve --dry-run` returns the link and does not HEAD the short URL. |
+| `--retries N` | Retry idempotent GETs, the HEAD from `status --auth`, and the public HEAD from `resolve`, on network errors and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. Mutations are not retried. |
 | `--timeout SECS` | HTTP timeout, 1 through 300. Default 20. |
 | `--url URL` | Server origin, without a path, query, user, or password. |
 | `--token-stdin` | Read the token from stdin. |
@@ -79,6 +79,7 @@ winks delete LINK                 # requires --yes when it cannot prompt
 winks stats [LINK]                # alias: clicks
 winks qr LINK [-o FILE]
 winks open LINK                   # browser; counts a click
+winks resolve LINK                # HEAD the public short URL; does not count a click
 winks copy LINK
 winks health
 winks status [--auth]             # --auth proves the token; plain status does not send it
@@ -93,7 +94,9 @@ winks status [--auth]             # --auth proves the token; plain status does n
 - Default order is descending for `created` and `clicks`, ascending for `slug` and `target`.
 - `total` is the match count before `--limit`. `returned` is the number printed.
 
-`open` follows the short URL in a browser and counts a click. `get`, `stats`, `qr`, and `copy` do not.
+`open` follows the short URL in a browser and counts a click. `get`, `stats`, `qr`, `copy`, and `resolve` do not.
+
+`winks resolve LINK` loads the link the same way `open` does, then sends `HEAD` to `link.shortURL` with no bearer token and without following redirects. It prints the HTTP status and the `Location` header. Use the public short URL from the link record; do not build one from the API origin. `--dry-run` returns the link and performs no HEAD. A missing `Location`, or a status other than 302, is exit 8 with `status`, `location`, and `link` in `details`. `open` is still the command that counts a click.
 
 ## JSON contract
 
@@ -138,6 +141,7 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | `stats` | `total_clicks`, `returned`, `links` |
 | `qr` | `slug`, `bytes`, optional `link`, and either `path` or `svg` |
 | `open` | `dry_run`, `opened`, `link` |
+| `resolve` | `dry_run`, `link`, and on a real HEAD, `status` and `location` |
 | `copy` | `dry_run`, `copied`, `link` |
 | `health` | `url`, `healthy`, `status` |
 | `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `healthy`, `status`. `authorized` is present only for `status --auth`. |
@@ -205,7 +209,7 @@ Exit 6 with `status` 401 means the token was sent and rejected. Do not retry it.
 
 ## Retries
 
-Safe to retry: `health`, `status` (including `status --auth`), `list`, `get`, `stats`, and `qr`. Pass `--retries 2` or rerun. Also retry `update` with the same destination; PATCH is idempotent. Retry `delete --yes` only when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
+Safe to retry: `health`, `status` (including `status --auth`), `list`, `get`, `stats`, `qr`, and `resolve`. Pass `--retries 2` or rerun. Also retry `update` with the same destination; PATCH is idempotent. Retry `delete --yes` only when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
 
 Do not retry `create` unless you send `--idempotent` and a slug. A retried create without a slug can insert a second link. A network error on create can mean the link was stored; look it up with `winks get SLUG` before creating again.
 

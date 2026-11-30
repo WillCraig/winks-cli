@@ -621,6 +621,57 @@ impl OpenView {
     }
 }
 
+pub struct ResolveView {
+    pub dry_run: bool,
+    pub status: Option<u16>,
+    pub location: Option<String>,
+    pub link: Link,
+}
+
+impl View for ResolveView {
+    fn command(&self) -> &'static str {
+        "resolve"
+    }
+    fn json_body(&self) -> Value {
+        let mut value = object([
+            ("dry_run", Value::Bool(self.dry_run)),
+            ("link", link_value(&self.link)),
+        ]);
+        if let Value::Object(fields) = &mut value {
+            if let Some(status) = self.status {
+                fields.insert("status".into(), Value::from(status));
+            }
+            if let Some(location) = &self.location {
+                fields.insert("location".into(), Value::String(location.clone()));
+            }
+        }
+        value
+    }
+    fn plain(&self) -> String {
+        rows_plain(&self.rows())
+    }
+    fn table(&self) -> String {
+        rows_table(&self.rows())
+    }
+    fn quiet_line(&self) -> Option<String> {
+        Some(self.link.short_url.clone())
+    }
+}
+
+impl ResolveView {
+    fn rows(&self) -> Vec<(String, String)> {
+        let mut rows = vec![("dry_run".into(), self.dry_run.to_string())];
+        if let Some(status) = self.status {
+            rows.push(("status".into(), status.to_string()));
+        }
+        if let Some(location) = &self.location {
+            rows.push(("location".into(), location.clone()));
+        }
+        rows.extend(link_rows(&self.link));
+        rows
+    }
+}
+
 pub struct CopyView {
     pub dry_run: bool,
     pub copied: bool,

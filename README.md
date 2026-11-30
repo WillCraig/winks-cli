@@ -152,7 +152,7 @@ winks --quiet create https://example.com/docs --slug docs --idempotent
 
 Quiet mode prints only the short URL. Use `--json` when you need `existed`, `deleted`, or an error code.
 
-Non-interactive runs never prompt. `delete` then requires `--yes`. `--dry-run` is valid for `create`, `update`, `delete`, `open`, and `copy`.
+Non-interactive runs never prompt. `delete` then requires `--yes`. `--dry-run` is valid for `create`, `update`, `delete`, `open`, `copy`, and `resolve`.
 
 ## Authentication and config
 
@@ -254,6 +254,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks stats [LINK]` | Click counts for one link, or every link. Alias: `clicks`. |
 | `winks qr LINK [-o FILE]` | SVG QR code of the short URL. |
 | `winks open LINK` | Open the short URL in a browser. This counts a click. |
+| `winks resolve LINK` | HEAD the public short URL and print the redirect. This does not count a click. |
 | `winks copy LINK` | Copy the short URL to the clipboard. |
 | `winks health` | `GET /health`. Liveness only. |
 | `winks status [--auth]` | Resolved URL, token source, and health. `--auth` also proves the token. |
@@ -268,9 +269,9 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 
 Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--non-interactive`, `-y`/`--yes`, `--dry-run`, `--retries N` (0–8, default 0), `--timeout SECS` (1–300, default 20), `--url`, `--token-stdin`.
 
-`get`, `stats`, `qr`, and `copy` do not count a click. `open` does. Public QR and health requests do not send the token. `qr UUID` looks up the link first and needs the token. Redirects are not followed, so `--url` must be the final `https` origin.
+`get`, `stats`, `qr`, `copy`, and `resolve` do not count a click. `open` does. `resolve` loads the link, then sends `HEAD` to `link.shortURL` with no bearer token and without following redirects. It prints the HTTP status and `Location`. `--dry-run` returns the link and performs no HEAD. A missing `Location`, or any status other than 302, is exit 8 and puts `status`, `location`, and `link` in `details`. Public QR and health requests do not send the token. `qr UUID` looks up the link first and needs the token. Redirects are not followed, so `--url` must be the final `https` origin.
 
-Retries apply to idempotent GETs (`health`, `list`, `get`, `stats`, `qr`, and the reads inside `status`, including the `HEAD /api/links` from `status --auth` and its GET fallback) on connection failures, timeouts, and HTTP 502, 503, and 504. Creates, updates, and deletes are not retried.
+Retries apply to idempotent GETs (`health`, `list`, `get`, `stats`, `qr`, the reads inside `status`, including the `HEAD /api/links` from `status --auth` and its GET fallback, and the public HEAD from `resolve`) on connection failures, timeouts, and HTTP 502, 503, and 504. Creates, updates, and deletes are not retried.
 
 ## JSON and exit codes
 
@@ -329,7 +330,7 @@ GitHub Actions runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets` 
 - The token is read from stdin, the environment, or the keychain. It is redacted from debug output and from HTTP client errors.
 - Config files are written atomically with mode `0600`.
 - The client does not follow redirects, so a bearer token stays on the origin you configured.
-- `winks open` loads the short URL in a browser and the server counts a click.
+- `winks resolve` HEADs `link.shortURL` with no token and does not follow the redirect, so it does not count a click. `winks open` loads that URL in a browser, and the server counts a click.
 - `GET /qr/:slug` and `GET /health` are public.
 
 ## Contributing and security
