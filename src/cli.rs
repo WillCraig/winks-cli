@@ -22,6 +22,7 @@ Examples:
   winks --json list --sort clicks --limit 10
   winks update docs https://example.com/handbook
   winks --yes delete docs
+  winks status --auth
   winks qr docs -o docs.svg
   winks --quiet create https://example.com --slug docs --idempotent
 
@@ -129,7 +130,11 @@ both destinations.")]
     /// Check GET /health. This does not check the database.
     Health,
     /// Show the resolved URL, token source, and server health.
-    Status,
+    Status {
+        /// Present the admin token and report whether the server accepts it.
+        #[arg(long)]
+        auth: bool,
+    },
     /// Print the agent skill bundled with this CLI version.
     Skill,
     /// Print a shell completion script.
@@ -382,7 +387,7 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         Command::Open(args) => ops::open(&app, &args.link),
         Command::Copy(args) => ops::copy(&app, &args.link),
         Command::Health => ops::health(&app),
-        Command::Status => ops::status(&app),
+        Command::Status { auth } => ops::status(&app, *auth),
         Command::Config {
             command: ConfigCommand::Show,
         } => ops::config_show(&app),
@@ -553,5 +558,7 @@ mod tests {
         assert!(SKILL_MD.contains("--idempotent"));
         assert!(SKILL_MD.contains("WINKS_TOKEN"));
         assert!(SKILL_MD.contains("schema_version"));
+        assert!(SKILL_MD.contains("winks status --auth"));
+        assert!(SKILL_MD.contains("`authorized`"));
     }
 }

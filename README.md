@@ -33,6 +33,7 @@ Concretely, for each command the CLI sends requests to one server origin (see [A
 | Server route | Token sent? | Used by |
 | --- | --- | --- |
 | `GET /health` | No | `winks health`, and the health part of `winks status` |
+| `HEAD /api/links` | Yes | `winks status --auth`. Falls back to `GET /api/links` when HEAD is not implemented. |
 | `GET /qr/:slug` | No | `winks qr` |
 | `GET /api/links` | Yes | `winks list`, `winks stats`, and looking a link up by slug |
 | `POST /api/links` | Yes | `winks create` |
@@ -44,7 +45,7 @@ A few consequences of that split:
 
 - The server has no query or get-by-slug API. The CLI fetches `GET /api/links` and then filters, sorts, and finds slugs locally. Updates and deletes then act on the link's UUID.
 - Responses carry the public `shortURL`. The CLI prints that value as-is; it never builds a short URL from the configured server origin, because the public host can differ from the API origin.
-- `winks health` proves only that the server process answers. It sends no token, so a healthy result does not prove the token works. Use `winks list` (or another authenticated command) to check that.
+- `winks health` proves only that the server process answers. It sends no token, so a healthy result does not prove the token works. `winks status --auth` presents the token with `HEAD /api/links` (and falls back to `GET /api/links` when HEAD is not implemented) without treating the link list as the check.
 - The CLI does not follow HTTP redirects. The configured URL must be the server's final origin, so the bearer token is only ever sent to that origin.
 - A standalone API spec (such as OpenAPI) does not exist yet; adding one is tracked in [WillCraig/winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3). Until then, the API table in the [winks-LTS README](https://github.com/WillCraig/winks-LTS#api) and the requests in [`src/client.rs`](src/client.rs) are the reference.
 
@@ -102,8 +103,9 @@ Setup is: install (above), give the CLI the server's admin token, then check the
 ```sh
 winks auth login   # prompts without echoing, then stores the token in the OS keychain
 winks health       # public liveness check; sends no token
-winks status       # resolved server URL, token source, and health
-winks list         # first authenticated call; proves the token works
+winks status       # resolved server URL, token source, and health; sends no token
+winks status --auth  # proves the token with HEAD /api/links, without printing the list
+winks list         # downloads every link
 ```
 
 Then manage links:
@@ -156,7 +158,7 @@ Non-interactive runs never prompt. `delete` then requires `--yes`. `--dry-run` i
 
 The token is never accepted as a flag, so it does not appear in the process list. It is also never printed: not in output, not in errors, and not in debug form. Every example in this README uses the `$WINKS_TOKEN` placeholder rather than a token value; do the same in scripts, and never paste a real token into a command line, where shell history would keep it.
 
-`winks auth login` only stores the token locally in the OS keychain. It does not contact the server and does not check that the token is correct; the first authenticated command (for example `winks list`) is what validates it. A rejected token is exit 6 with HTTP status 401.
+`winks auth login` only stores the token locally in the OS keychain. It does not contact the server and does not check that the token is correct. `winks status --auth` is the check that presents the token: it keeps the usual status fields, sends `HEAD /api/links`, and sets `authorized` when the server accepts the token. If HEAD is not implemented (HTTP 404, 405, or 501), it falls back to `GET /api/links` and accepts the body. A rejected token is exit 6 with HTTP status 401. HEAD has no body, so that error may omit `reason`. A missing token is exit 6 with no HTTP status. There is no whoami endpoint.
 
 | Source | Precedence |
 | --- | --- |
@@ -209,12 +211,12 @@ Rotation happens on the server: the operator sets a new `WILLINKS_ADMIN_TOKEN` v
 
 Nothing on the CLI side detects a rotation in advance, and there is no overlap window for two tokens. After a rotation:
 
-- Authenticated commands fail with exit 6 and HTTP status 401. `winks health` still succeeds, because it sends no token; `winks auth status` still reports a token as present, because it only reports the local source.
+- Authenticated commands fail with exit 6 and HTTP status 401. `winks health` and plain `winks status` still succeed, because they send no token; `winks auth status` still reports a token as present, because it only reports the local source. `winks status --auth` is the command that fails when the stored token was rotated.
 - Do not retry the old token. Replace the stored copy on each machine and user account that has one; the CLI keeps no central record of where copies live:
 
   ```sh
   winks auth login   # enter the new token at the prompt; this overwrites the stored item
-  winks list         # confirm the new token is accepted
+  winks status --auth # confirm the new token is accepted
   ```
 
   Or non-interactively: `printf '%s\n' "$WINKS_TOKEN" | winks auth login --token-stdin`, with `$WINKS_TOKEN` holding the new value.
@@ -254,7 +256,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks open LINK` | Open the short URL in a browser. This counts a click. |
 | `winks copy LINK` | Copy the short URL to the clipboard. |
 | `winks health` | `GET /health`. Liveness only. |
-| `winks status` | Resolved URL, token source, and health. |
+| `winks status [--auth]` | Resolved URL, token source, and health. `--auth` also proves the token. |
 | `winks auth login\|logout\|status` | Keychain token. |
 | `winks config show\|path\|set\|unset` | Config file. The only key is `url`. |
 | `winks skill` | Print the bundled agent skill. |
@@ -268,7 +270,7 @@ Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--no
 
 `get`, `stats`, `qr`, and `copy` do not count a click. `open` does. Public QR and health requests do not send the token. `qr UUID` looks up the link first and needs the token. Redirects are not followed, so `--url` must be the final `https` origin.
 
-Retries apply to idempotent GETs (`health`, `list`, `get`, `stats`, `qr`, and the reads inside `status`) on connection failures, timeouts, and HTTP 502, 503, and 504. Creates, updates, and deletes are not retried.
+Retries apply to idempotent GETs (`health`, `list`, `get`, `stats`, `qr`, and the reads inside `status`, including the `HEAD /api/links` from `status --auth` and its GET fallback) on connection failures, timeouts, and HTTP 502, 503, and 504. Creates, updates, and deletes are not retried.
 
 ## JSON and exit codes
 

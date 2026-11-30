@@ -244,25 +244,51 @@ pub fn health(app: &App) -> Result<Box<dyn View>, Error> {
     }
 }
 
-pub fn status(app: &App) -> Result<Box<dyn View>, Error> {
-    match anonymous(app)?.health() {
-        Ok(code) => Ok(Box::new(StatusView {
-            url: app.base_url.clone(),
-            url_source: app.url_source,
-            token_present: app.token.is_some(),
-            token_source: app.token_source,
-            keychain_disabled: app.keychain_disabled,
-            status: code,
-        })),
-        Err(err) => Err(err.with_details(json!({
-            "url": app.base_url,
-            "url_source": app.url_source,
-            "token_present": app.token.is_some(),
-            "token_source": app.token_source,
-            "keychain_disabled": app.keychain_disabled,
-            "healthy": false,
-        }))),
-    }
+pub fn status(app: &App, auth: bool) -> Result<Box<dyn View>, Error> {
+    let code = match anonymous(app)?.health() {
+        Ok(code) => code,
+        Err(err) => {
+            return Err(err.with_details(json!({
+                "url": app.base_url,
+                "url_source": app.url_source,
+                "token_present": app.token.is_some(),
+                "token_source": app.token_source,
+                "keychain_disabled": app.keychain_disabled,
+                "healthy": false,
+            })));
+        }
+    };
+    let authorized = if auth {
+        prove_token(app)?;
+        Some(true)
+    } else {
+        None
+    };
+    Ok(Box::new(StatusView {
+        url: app.base_url.clone(),
+        url_source: app.url_source,
+        token_present: app.token.is_some(),
+        token_source: app.token_source,
+        keychain_disabled: app.keychain_disabled,
+        status: code,
+        authorized,
+    }))
+}
+
+fn prove_token(app: &App) -> Result<(), Error> {
+    authed(app)
+        .and_then(|client| client.probe_auth())
+        .map_err(|err| {
+            err.with_details(json!({
+                "url": app.base_url,
+                "url_source": app.url_source,
+                "token_present": app.token.is_some(),
+                "token_source": app.token_source,
+                "keychain_disabled": app.keychain_disabled,
+                "healthy": true,
+                "authorized": false,
+            }))
+        })
 }
 
 pub fn auth_status(app: &App) -> Result<Box<dyn View>, Error> {

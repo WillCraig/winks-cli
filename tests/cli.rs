@@ -698,3 +698,152 @@ fn help_version_skill_completions_config_and_auth_status() {
     let missing = execute(command().args(["--json", "get", "docs"]));
     assert_eq!(missing.code, 6, "{}", missing.stderr);
 }
+
+#[tokio::test]
+async fn status_without_auth_does_not_present_the_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let status = execute(authed(&server.uri()).args(["--json", "status"]));
+    assert_eq!(status.code, 0, "{}", status.stderr);
+    let body = json_value(&status.stdout);
+    assert_eq!(body["command"], "status");
+    assert_eq!(body["healthy"], true);
+    assert_eq!(body["status"], 200);
+    assert_eq!(body["token_present"], true);
+    assert!(body.get("authorized").is_none());
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|request| {
+        request.url.path() == "/health" && request.headers.get("authorization").is_none()
+    }));
+}
+
+#[tokio::test]
+async fn status_auth_proves_the_token_with_head_and_falls_back_to_get() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/api/links"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let proved = execute(authed(&server.uri()).args(["--json", "status", "--auth"]));
+    assert_eq!(proved.code, 0, "{}", proved.stderr);
+    let proved = json_value(&proved.stdout);
+    assert_eq!(proved["healthy"], true);
+    assert_eq!(proved["status"], 200);
+    assert_eq!(proved["token_present"], true);
+    assert_eq!(proved["token_source"], "env");
+    assert_eq!(proved["authorized"], true);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/api/links")
+            .count(),
+        1
+    );
+    assert!(requests
+        .iter()
+        .all(|request| { request.url.path() == "/health" || request.method.as_str() == "HEAD" }));
+
+    let rejected_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&rejected_server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "error": true,
+            "reason": "Unauthorized"
+        })))
+        .expect(1)
+        .mount(&rejected_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .expect(0)
+        .mount(&rejected_server)
+        .await;
+    let rejected = execute(authed(&rejected_server.uri()).args(["--json", "status", "--auth"]));
+    assert_eq!(rejected.code, 6, "{}", rejected.stderr);
+    let rejected = json_value(&rejected.stderr);
+    assert_eq!(rejected["code"], "unauthorized");
+    assert_eq!(rejected["status"], 401);
+    assert_eq!(rejected["message"], "HTTP 401");
+    // HEAD has no body, so the server's JSON reason is not available.
+    assert!(rejected.get("reason").is_none());
+    assert_eq!(rejected["details"]["authorized"], false);
+    assert_eq!(rejected["details"]["healthy"], true);
+
+    let missing = execute(
+        command()
+            .env("WINKS_URL", rejected_server.uri())
+            .args(["--json", "status", "--auth"]),
+    );
+    assert_eq!(missing.code, 6, "{}", missing.stderr);
+    let missing = json_value(&missing.stderr);
+    assert_eq!(missing["code"], "unauthorized");
+    assert!(missing.get("status").is_none());
+    assert_eq!(missing["details"]["token_present"], false);
+    assert_eq!(missing["details"]["authorized"], false);
+
+    let fallback = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&fallback)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/api/links"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(405).set_body_string("method not allowed"))
+        .expect(1)
+        .mount(&fallback)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .expect(1)
+        .mount(&fallback)
+        .await;
+    let fell_back = execute(authed(&fallback.uri()).args(["--json", "status", "--auth"]));
+    assert_eq!(fell_back.code, 0, "{}", fell_back.stderr);
+    assert_eq!(json_value(&fell_back.stdout)["authorized"], true);
+    let methods: Vec<_> = fallback
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == "/api/links")
+        .map(|request| request.method.to_string())
+        .collect();
+    assert_eq!(methods, vec!["HEAD".to_string(), "GET".to_string()]);
+}

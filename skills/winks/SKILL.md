@@ -45,7 +45,9 @@ winks config show --json
 
 Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Support/winks/config.toml` on macOS. Override the path with `WINKS_CONFIG`. Set `WINKS_DISABLE_KEYCHAIN=1` in CI so the process does not touch the OS keychain.
 
-`winks status --json` checks the resolved URL, whether a token is configured, and `GET /health`. `/health` is process liveness only. It does not mean the database is ready.
+`winks status --json` checks the resolved URL, whether a token is configured, and `GET /health`. `/health` is process liveness only. It does not mean the database is ready, and it does not send the token.
+
+`winks status --auth` keeps those fields and proves the token. It sends `HEAD /api/links` with the bearer token, and the same retries as other safe reads. If HEAD answers 404, 405, or 501, it falls back to `GET /api/links` and accepts the body. Success sets `authorized` to true. A rejected token is exit 6 with HTTP 401. HEAD has no body, so `reason` may be absent; branch on `status`. A missing token is exit 6 with no HTTP status. Health is checked first, so a dead server exits before the token is presented. There is no whoami endpoint. `auth login` still only writes the keychain.
 
 ## Global flags
 
@@ -57,7 +59,7 @@ Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Sup
 | `--non-interactive` | Never prompt. |
 | `-y`, `--yes` | Skip the delete confirmation. |
 | `--dry-run` | Do not mutate. Valid for `create`, `update`, `delete`, `open`, and `copy`. Reads may still run. |
-| `--retries N` | Retry idempotent GETs on network errors and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. Mutations are not retried. |
+| `--retries N` | Retry idempotent GETs, and the HEAD from `status --auth`, on network errors and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. Mutations are not retried. |
 | `--timeout SECS` | HTTP timeout, 1 through 300. Default 20. |
 | `--url URL` | Server origin, without a path, query, user, or password. |
 | `--token-stdin` | Read the token from stdin. |
@@ -79,7 +81,7 @@ winks qr LINK [-o FILE]
 winks open LINK                   # browser; counts a click
 winks copy LINK
 winks health
-winks status
+winks status [--auth]             # --auth proves the token; plain status does not send it
 ```
 
 `LINK` is a hyphenated UUID or a slug. UUIDs are 36 characters, `8-4-4-4-12` hex. Anything else must be a valid slug. Slugs are case-sensitive. `get`, `update`, `delete`, `stats`, `open`, and `copy` need the admin token. `qr SLUG` is public; a token is used only to attach the link record. `qr UUID` needs the token.
@@ -138,7 +140,7 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | `open` | `dry_run`, `opened`, `link` |
 | `copy` | `dry_run`, `copied`, `link` |
 | `health` | `url`, `healthy`, `status` |
-| `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `healthy`, `status` |
+| `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `healthy`, `status`. `authorized` is present only for `status --auth`. |
 | `auth.status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled` |
 | `auth.login` | `stored`, `token_source` |
 | `auth.logout` | `removed` |
@@ -197,13 +199,13 @@ winks --json create https://example.com/docs --slug docs --idempotent
 
 ## Auth failures
 
-Exit 6 with no `status` means the CLI has no token. Run `winks auth status --json`. If `token_present` is false, log in or set `WINKS_TOKEN`.
+Exit 6 with no `status` means the CLI has no token. Run `winks auth status --json`. If `token_present` is false, log in or set `WINKS_TOKEN`. `winks status --auth` is the check that presents the token without downloading every link. A missing token there is also exit 6 with no HTTP status.
 
-Exit 6 with `status` 401 means the token was sent and rejected. Do not retry it. Replace it with `winks auth login` or a new `WINKS_TOKEN`. Do not print the old value.
+Exit 6 with `status` 401 means the token was sent and rejected. Do not retry it. Replace it with `winks auth login` or a new `WINKS_TOKEN`. Do not print the old value. `winks status --auth` reports that 401 in `status` and sets `details.authorized` to false.
 
 ## Retries
 
-Safe to retry: `health`, `status`, `list`, `get`, `stats`, and `qr`. Pass `--retries 2` or rerun. Also retry `update` with the same destination; PATCH is idempotent. Retry `delete --yes` only when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
+Safe to retry: `health`, `status` (including `status --auth`), `list`, `get`, `stats`, and `qr`. Pass `--retries 2` or rerun. Also retry `update` with the same destination; PATCH is idempotent. Retry `delete --yes` only when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
 
 Do not retry `create` unless you send `--idempotent` and a slug. A retried create without a slug can insert a second link. A network error on create can mean the link was stored; look it up with `winks get SLUG` before creating again.
 
