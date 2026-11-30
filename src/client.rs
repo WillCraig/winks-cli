@@ -51,6 +51,18 @@ impl Client {
         })
     }
 
+    /// Prove the bearer token. Prefer HEAD so a healthy check does not download
+    /// the link list. Fall back to GET when this server has no HEAD route.
+    pub fn probe_auth(&self) -> Result<(), Error> {
+        let response = self.send(reqwest::Method::HEAD, "/api/links", None, true, true)?;
+        if head_not_implemented(response.status()) {
+            drop(response);
+            let response = self.send(reqwest::Method::GET, "/api/links", None, true, true)?;
+            return accept_auth(response);
+        }
+        accept_auth(response)
+    }
+
     pub fn health(&self) -> Result<u16, Error> {
         let response = self.send(reqwest::Method::GET, "/health", None, false, true)?;
         let status = response.status();
@@ -263,6 +275,21 @@ fn parse_reason(body: &str) -> Option<String> {
 
 fn retryable_status(status: StatusCode) -> bool {
     matches!(status.as_u16(), 502..=504)
+}
+
+/// Go's mux serves HEAD for a GET pattern. A server that does not is 404, 405, or 501.
+fn head_not_implemented(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 404 | 405 | 501)
+}
+
+fn accept_auth(response: Response) -> Result<(), Error> {
+    let status = response.status();
+    let body = read_limited(response)?;
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(map_status(status, &body))
+    }
 }
 
 fn retryable_error(err: &reqwest::Error) -> bool {

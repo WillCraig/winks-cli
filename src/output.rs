@@ -699,6 +699,8 @@ pub struct StatusView {
     pub token_source: &'static str,
     pub keychain_disabled: bool,
     pub status: u16,
+    /// Set only by `status --auth`. Absent on a plain status check.
+    pub authorized: Option<bool>,
 }
 
 impl View for StatusView {
@@ -706,7 +708,7 @@ impl View for StatusView {
         "status"
     }
     fn json_body(&self) -> Value {
-        object([
+        let mut value = object([
             ("url", Value::String(self.url.clone())),
             ("url_source", Value::String(self.url_source.to_string())),
             ("token_present", Value::Bool(self.token_present)),
@@ -714,7 +716,13 @@ impl View for StatusView {
             ("keychain_disabled", Value::Bool(self.keychain_disabled)),
             ("healthy", Value::Bool(true)),
             ("status", Value::from(self.status)),
-        ])
+        ]);
+        if let Some(authorized) = self.authorized {
+            if let Value::Object(fields) = &mut value {
+                fields.insert("authorized".into(), Value::Bool(authorized));
+            }
+        }
+        value
     }
     fn plain(&self) -> String {
         rows_plain(&self.rows())
@@ -726,7 +734,7 @@ impl View for StatusView {
 
 impl StatusView {
     fn rows(&self) -> Vec<(String, String)> {
-        vec![
+        let mut rows = vec![
             ("url".into(), self.url.clone()),
             ("url_source".into(), self.url_source.to_string()),
             ("token_present".into(), self.token_present.to_string()),
@@ -737,7 +745,11 @@ impl StatusView {
             ),
             ("healthy".into(), "true".into()),
             ("status".into(), self.status.to_string()),
-        ]
+        ];
+        if let Some(authorized) = self.authorized {
+            rows.push(("authorized".into(), authorized.to_string()));
+        }
+        rows
     }
 }
 
