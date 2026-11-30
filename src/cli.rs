@@ -23,6 +23,7 @@ Examples:
   winks update docs https://example.com/handbook
   winks --yes delete docs
   winks status --auth
+  winks resolve docs
   winks qr docs -o docs.svg
   winks --quiet create https://example.com --slug docs --idempotent
 
@@ -125,6 +126,8 @@ both destinations.")]
     Qr(QrArgs),
     /// Open a short URL in the browser. This counts a click.
     Open(LinkArgs),
+    /// Print where a short URL redirects. This does not count a click.
+    Resolve(LinkArgs),
     /// Copy a short URL to the clipboard.
     Copy(LinkArgs),
     /// Check GET /health. This does not check the database.
@@ -385,6 +388,7 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         Command::Stats(args) => ops::stats(&app, args.link.as_deref()),
         Command::Qr(args) => ops::qr(&app, &args.link, args.output_file.as_deref()),
         Command::Open(args) => ops::open(&app, &args.link),
+        Command::Resolve(args) => ops::resolve_redirect(&app, &args.link),
         Command::Copy(args) => ops::copy(&app, &args.link),
         Command::Health => ops::health(&app),
         Command::Status { auth } => ops::status(&app, *auth),
@@ -431,12 +435,13 @@ fn ensure_dry_run(cli: &Cli) -> Result<(), Error> {
             | Command::Delete(_)
             | Command::Open(_)
             | Command::Copy(_)
+            | Command::Resolve(_)
     );
     if allowed {
         Ok(())
     } else {
         Err(Error::usage(
-            "`--dry-run` applies to create, update, delete, open, and copy.",
+            "`--dry-run` applies to create, update, delete, open, copy, and resolve.",
         ))
     }
 }
@@ -560,5 +565,8 @@ mod tests {
         assert!(SKILL_MD.contains("schema_version"));
         assert!(SKILL_MD.contains("winks status --auth"));
         assert!(SKILL_MD.contains("`authorized`"));
+        assert!(SKILL_MD.contains("winks resolve LINK"));
+        assert!(SKILL_MD.contains("does not count a click"));
+        assert!(SKILL_MD.contains("counts a click"));
     }
 }

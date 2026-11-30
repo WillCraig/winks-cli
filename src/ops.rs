@@ -11,8 +11,8 @@ use crate::keychain;
 use crate::model::{Link, RequestPreview};
 use crate::output::{
     AuthLoginView, AuthLogoutView, AuthStatusView, ConfigPathView, ConfigShowView, ConfigWriteView,
-    CopyView, CreateView, DeleteView, GetView, HealthView, ListView, OpenView, QrView, StatsView,
-    StatusView, UpdateView, View,
+    CopyView, CreateView, DeleteView, GetView, HealthView, ListView, OpenView, QrView, ResolveView,
+    StatsView, StatusView, UpdateView, View,
 };
 use crate::query::{apply_list_query, ListQuery};
 use crate::system;
@@ -195,6 +195,50 @@ pub fn qr(app: &App, name: &str, output_file: Option<&Path>) -> Result<Box<dyn V
         path,
         bytes: bytes.len(),
     }))
+}
+
+pub fn resolve_redirect(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
+    let link = resolve(app, name)?;
+    if app.dry_run {
+        return Ok(Box::new(ResolveView {
+            dry_run: true,
+            status: None,
+            location: None,
+            link,
+        }));
+    }
+    let (status, location) = anonymous(app)?.head_public(&link.short_url)?;
+    if status == 302 && location.is_some() {
+        return Ok(Box::new(ResolveView {
+            dry_run: false,
+            status: Some(status),
+            location,
+            link,
+        }));
+    }
+    Err(unexpected_redirect(&link, status, location))
+}
+
+fn unexpected_redirect(link: &Link, status: u16, location: Option<String>) -> Error {
+    let message = if location.is_none() {
+        format!(
+            "HEAD {} returned HTTP {status} without a Location header.",
+            link.short_url
+        )
+    } else {
+        format!(
+            "HEAD {} returned HTTP {status}, expected 302.",
+            link.short_url
+        )
+    };
+    let link_value = serde_json::to_value(link).unwrap_or(serde_json::Value::Null);
+    Error::server(message)
+        .with_status(status)
+        .with_details(json!({
+            "status": status,
+            "location": location,
+            "link": link_value,
+        }))
 }
 
 pub fn open(app: &App, name: &str) -> Result<Box<dyn View>, Error> {

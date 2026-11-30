@@ -123,6 +123,32 @@ impl Client {
         }
     }
 
+    /// HEAD an absolute public URL. Never sends the bearer token.
+    ///
+    /// Redirects stay disabled, so a 302 is the result instead of a followed click.
+    pub fn head_public(&self, url: &str) -> Result<(u16, Option<String>), Error> {
+        let parsed = url::Url::parse(url).map_err(|_| {
+            Error::server(format!(
+                "Cannot resolve '{url}': the short URL is not absolute."
+            ))
+        })?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(Error::server(format!(
+                "Cannot resolve '{url}': expected an http or https short URL."
+            )));
+        }
+        let response = self.send_url(reqwest::Method::HEAD, url, None, false, true)?;
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string);
+        Ok((status, location))
+    }
+
     pub fn qr(&self, slug: &str) -> Result<Vec<u8>, Error> {
         let path = format!("/qr/{slug}");
         let response = self.send(reqwest::Method::GET, &path, None, false, true)?;
@@ -167,13 +193,24 @@ impl Client {
         auth: bool,
         retry: bool,
     ) -> Result<Response, Error> {
+        let url = format!("{}{path}", self.base);
+        self.send_url(method, &url, body, auth, retry)
+    }
+
+    fn send_url(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<&Value>,
+        auth: bool,
+        retry: bool,
+    ) -> Result<Response, Error> {
         if auth && self.token.is_none() {
             return Err(crate::error::no_token());
         }
-        let url = format!("{}{path}", self.base);
         let mut attempt = 0u32;
         loop {
-            let mut request = self.http.request(method.clone(), &url);
+            let mut request = self.http.request(method.clone(), url);
             if auth {
                 if let Some(token) = &self.token {
                     request = request.bearer_auth(token);

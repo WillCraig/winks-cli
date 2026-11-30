@@ -847,3 +847,138 @@ async fn status_auth_proves_the_token_with_head_and_falls_back_to_get() {
         .collect();
     assert_eq!(methods, vec!["HEAD".to_string(), "GET".to_string()]);
 }
+
+fn redirect_record(server: &MockServer) -> Value {
+    let mut record = docs();
+    record["shortURL"] = json!(format!("{}/docs", server.uri()));
+    record
+}
+
+#[tokio::test]
+async fn resolve_heads_the_public_short_url_without_a_click() {
+    let server = MockServer::start().await;
+    let record = redirect_record(&server);
+    let short_url = record["shortURL"].as_str().unwrap().to_string();
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [record]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/docs"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("click"))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/docs"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("Location", "https://example.com/docs"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let resolved = execute(authed(&server.uri()).args(["--json", "resolve", "docs"]));
+    assert_eq!(resolved.code, 0, "{}", resolved.stderr);
+    let resolved = json_value(&resolved.stdout);
+    assert_eq!(resolved["command"], "resolve");
+    assert_eq!(resolved["dry_run"], false);
+    assert_eq!(resolved["status"], 302);
+    assert_eq!(resolved["location"], "https://example.com/docs");
+    assert_eq!(resolved["link"]["slug"], "docs");
+    assert_eq!(resolved["link"]["shortURL"], short_url);
+    assert_eq!(resolved["link"]["clickCount"], 0);
+
+    let requests = server.received_requests().await.unwrap();
+    let heads: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/docs")
+        .collect();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].method.as_str(), "HEAD");
+    assert!(heads[0].headers.get("authorization").is_none());
+    assert!(requests
+        .iter()
+        .any(|request| request.url.path() == "/api/links" && request.method.as_str() == "GET"));
+
+    let dry = execute(authed(&server.uri()).args(["--dry-run", "--json", "resolve", "docs"]));
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let dry = json_value(&dry.stdout);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["link"]["shortURL"], short_url);
+    assert!(dry.get("status").is_none());
+    assert!(dry.get("location").is_none());
+    let heads_after_dry = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.method.as_str() == "HEAD")
+        .count();
+    assert_eq!(heads_after_dry, 1);
+}
+
+#[tokio::test]
+async fn resolve_treats_a_non_302_or_missing_location_as_a_server_error() {
+    let wrong_status = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"links": [redirect_record(&wrong_status)]})),
+        )
+        .mount(&wrong_status)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/docs"))
+        .respond_with(
+            ResponseTemplate::new(200).insert_header("Location", "https://example.com/docs"),
+        )
+        .expect(1)
+        .mount(&wrong_status)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/docs"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&wrong_status)
+        .await;
+    let failed = execute(authed(&wrong_status.uri()).args(["--json", "resolve", "docs"]));
+    assert_eq!(failed.code, 8, "{}", failed.stderr);
+    assert!(failed.stdout.is_empty());
+    let failed = json_value(&failed.stderr);
+    assert_eq!(failed["code"], "server");
+    assert_eq!(failed["status"], 200);
+    assert_eq!(failed["details"]["status"], 200);
+    assert_eq!(failed["details"]["location"], "https://example.com/docs");
+    assert_eq!(failed["details"]["link"]["slug"], "docs");
+
+    let missing_location = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"links": [redirect_record(&missing_location)]})),
+        )
+        .mount(&missing_location)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/docs"))
+        .respond_with(ResponseTemplate::new(302))
+        .expect(1)
+        .mount(&missing_location)
+        .await;
+    let missing = execute(authed(&missing_location.uri()).args(["--json", "resolve", "docs"]));
+    assert_eq!(missing.code, 8, "{}", missing.stderr);
+    let missing = json_value(&missing.stderr);
+    assert_eq!(missing["code"], "server");
+    assert_eq!(missing["status"], 302);
+    assert_eq!(missing["details"]["status"], 302);
+    assert!(missing["details"]["location"].is_null());
+    assert_eq!(
+        missing["details"]["link"]["targetURL"],
+        "https://example.com/docs"
+    );
+}
