@@ -1557,6 +1557,281 @@ fn decode_terminal_qr(image: &str) -> String {
     content
 }
 
+fn write_import(contents: &str) -> tempfile::NamedTempFile {
+    let mut file = tempfile::NamedTempFile::new().expect("import file");
+    std::io::Write::write_all(&mut file, contents.as_bytes()).expect("write import file");
+    file
+}
+
+#[tokio::test]
+async fn import_json_creates_new_rows_and_reuses_an_exact_slug() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/alpha",
+            "slug": "alpha"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(link(
+            "550E8400-E29B-41D4-A716-446655440010",
+            "alpha",
+            "https://example.com/alpha",
+            "2026-01-03T00:00:00Z",
+            0,
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let file = write_import(
+        r#"{"links":[
+            {"slug":"docs","targetURL":"https://example.com/docs","shortURL":"https://willc.pro/docs"},
+            {"slug":"alpha","targetURL":"https://example.com/alpha"}
+        ]}"#,
+    );
+    let imported =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["command"], "import");
+    assert_eq!(imported["created"], 1);
+    assert_eq!(imported["existed"], 1);
+    assert_eq!(imported["conflicts"], 0);
+    assert_eq!(imported["rows"][0]["link"]["slug"], "docs");
+    assert_eq!(imported["rows"][0]["existed"], true);
+    assert_eq!(imported["rows"][1]["link"]["slug"], "alpha");
+    assert!(imported["rows"][1].get("existed").is_none());
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() != "DELETE"));
+}
+
+#[tokio::test]
+async fn import_tsv_can_omit_the_slug() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(body_json(
+            json!({"targetURL": "https://example.com/generated"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(link(
+            "550E8400-E29B-41D4-A716-446655440011",
+            "abcd123",
+            "https://example.com/generated",
+            "2026-01-03T00:00:00Z",
+            0,
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/docs",
+            "slug": "docs"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(docs()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let file = write_import(
+        "slug\ttargetURL\n\thttps://example.com/generated\ndocs\thttps://example.com/docs\n",
+    );
+    let imported =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["created"], 2);
+    assert_eq!(imported["rows"][0]["slug"], Value::Null);
+    assert_eq!(imported["rows"][0]["link"]["slug"], "abcd123");
+    assert_eq!(imported["rows"][1]["slug"], "docs");
+}
+
+#[tokio::test]
+async fn import_conflict_continues_and_exits_5() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(link(
+            "550E8400-E29B-41D4-A716-446655440012",
+            "made",
+            "https://example.com/made",
+            "2026-01-03T00:00:00Z",
+            0,
+        )))
+        .mount(&server)
+        .await;
+    let file = write_import(
+        "alpha\thttps://example.com/alpha\ndocs\thttps://example.com/else\nbeta\thttps://example.com/beta\n",
+    );
+    let imported =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 5, "{}", imported.stderr);
+    assert!(imported.stderr.is_empty(), "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["ok"], false);
+    assert_eq!(imported["created"], 2);
+    assert_eq!(imported["existed"], 0);
+    assert_eq!(imported["conflicts"], 1);
+    assert_eq!(
+        imported["rows"][1]["details"]["existing_target_url"],
+        "https://example.com/docs"
+    );
+    assert_eq!(
+        imported["rows"][1]["details"]["requested_target_url"],
+        "https://example.com/else"
+    );
+    assert_eq!(
+        imported["rows"][1]["details"]["existing_id"],
+        "550E8400-E29B-41D4-A716-446655440000"
+    );
+    assert_eq!(
+        imported["rows"][1]["details"]["existing_short_url"],
+        "https://willc.pro/docs"
+    );
+    assert!(imported["rows"][1].get("link").is_none());
+    let requests = server.received_requests().await.unwrap();
+    let posts = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .count();
+    let deletes = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "DELETE")
+        .count();
+    assert_eq!(posts, 2);
+    assert_eq!(deletes, 0);
+}
+
+#[tokio::test]
+async fn import_dry_run_prints_requests_and_does_not_post() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let file = write_import("docs\thttps://example.com/docs\nalpha\thttps://example.com/alpha\n");
+    let imported = execute(authed(&server.uri()).args([
+        "--dry-run",
+        "--json",
+        "import",
+        file.path().to_str().unwrap(),
+    ]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["dry_run"], true);
+    assert_eq!(imported["created"], 0);
+    assert_eq!(imported["existed"], 1);
+    assert_eq!(imported["rows"][0]["link"]["slug"], "docs");
+    assert_eq!(imported["rows"][1]["request"]["method"], "POST");
+    assert_eq!(imported["rows"][1]["request"]["path"], "/api/links");
+    assert_eq!(imported["rows"][1]["request"]["body"]["slug"], "alpha");
+    assert!(imported["rows"][1].get("link").is_none());
+}
+
+#[tokio::test]
+async fn import_rejects_a_bad_file_before_any_request() {
+    let offline = "http://127.0.0.1:1";
+    let bad = write_import("{");
+    let rejected =
+        execute(authed(offline).args(["--json", "import", bad.path().to_str().unwrap()]));
+    assert_eq!(rejected.code, 3, "{}", rejected.stderr);
+    assert!(json_value(&rejected.stderr)["message"]
+        .as_str()
+        .unwrap()
+        .contains("JSON"));
+
+    let reserved = write_import("api\thttps://example.com/docs\n");
+    let rejected =
+        execute(authed(offline).args(["--json", "import", reserved.path().to_str().unwrap()]));
+    assert_eq!(rejected.code, 3, "{}", rejected.stderr);
+    assert_eq!(
+        json_value(&rejected.stderr)["message"],
+        "Invalid slug: reserved"
+    );
+
+    let missing = execute(authed(offline).args(["--json", "import", "/no/such/import-file"]));
+    assert_eq!(missing.code, 1, "{}", missing.stderr);
+}
+
+#[tokio::test]
+async fn import_stops_when_a_row_is_not_a_conflict() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/alpha",
+            "slug": "alpha"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(link(
+            "550E8400-E29B-41D4-A716-446655440013",
+            "alpha",
+            "https://example.com/alpha",
+            "2026-01-03T00:00:00Z",
+            0,
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/beta",
+            "slug": "beta"
+        })))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({
+            "error": true,
+            "reason": "Something went wrong."
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let file = write_import(
+        "alpha\thttps://example.com/alpha\nbeta\thttps://example.com/beta\ngamma\thttps://example.com/gamma\n",
+    );
+    let failed =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(failed.code, 8, "{}", failed.stderr);
+    assert!(failed.stdout.is_empty(), "{}", failed.stdout);
+    assert_eq!(json_value(&failed.stderr)["details"]["index"], 1);
+    let requests = server.received_requests().await.unwrap();
+    let posts: Vec<String> = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .map(|request| String::from_utf8(request.body.clone()).expect("post body"))
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert!(posts.iter().all(|body| !body.contains("gamma")));
+}
+
 fn modules_from_unicode(image: &str) -> Vec<Vec<bool>> {
     let lines: Vec<&str> = image.lines().filter(|line| !line.is_empty()).collect();
     let mut rows = Vec::new();
