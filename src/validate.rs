@@ -76,9 +76,10 @@ pub enum LinkRef {
     Slug(String),
 }
 
-/// Reject destination URLs the server would always refuse.
+/// Reject destination URLs the server would always refuse before a request.
 ///
-/// The server still normalizes and is the authority for self-loop checks.
+/// `--idempotent` compares the server's normalized form (`target_url`).
+/// Self-loop checks stay on the server.
 pub fn validate_target_url(raw: &str) -> Result<(), Error> {
     if raw.is_empty() {
         return Err(Error::validation("Invalid targetURL: unparseable"));

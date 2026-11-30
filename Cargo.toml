@@ -17,6 +17,7 @@ clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
 comfy-table = "7"
 dirs = "6"
+idna = "1.1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 url = "2"
 rpassword = "7"

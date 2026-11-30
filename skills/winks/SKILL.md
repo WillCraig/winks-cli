@@ -187,7 +187,7 @@ Custom slugs are 1–32 ASCII letters or digits, case-sensitive. These names are
 
 Local slug failures use the server's reason strings: `Invalid slug: reserved`, `Invalid slug: invalidLength`, `Invalid slug: invalidCharacters`.
 
-Destinations must be absolute `http` or `https` URLs, at most 2048 bytes, with no control characters. The server normalizes the stored `targetURL`, rejects the shortener host and its alias hosts (`Invalid targetURL: selfLoop`), and rejects other bad URLs with `Invalid targetURL: unparseable`, `invalidScheme`, `controlCharacters`, or `tooLong`. Trust the server for normalization and loop checks.
+Destinations must be absolute `http` or `https` URLs, at most 2048 bytes, with no control characters. The server stores the normalized `targetURL`. It rejects the shortener host and its alias hosts (`Invalid targetURL: selfLoop`), and rejects other bad URLs with `Invalid targetURL: unparseable`, `invalidScheme`, `controlCharacters`, or `tooLong`. `--idempotent` compares destinations with that normalization. Self-loop checks stay on the server.
 
 Omit `--slug` to let the server generate 7 characters. That create is not idempotent.
 
@@ -199,9 +199,9 @@ A second create with the same slug returns exit 5. `details.slug` is set. The se
 winks --json create https://example.com/docs --slug docs --idempotent
 ```
 
-- Same slug and the stored `targetURL` equals the URL you sent: exit 0, `existed: true`, and the existing `link`.
-- Same slug and a different stored destination: exit 5, `code` `conflict`, no HTTP status. Read `details.existing_target_url`, `details.requested_target_url`, `details.existing_id`, and `details.existing_short_url`.
-- If those two URLs are the same destination after server normalization, treat the existing link as success. Otherwise pick a new slug or `winks update EXISTING_ID NEW_URL`.
+- Same slug and the same destination after server normalization: exit 0, `existed: true`, and the stored `link`. No POST. Normalization follows the server: percent-encoding, and IDNA for a non-ASCII host. Scheme case and ASCII host spelling stay as stored, so `HTTPS://Example.COM/a` and `https://example.com/a` are different.
+- Same slug and a different destination: exit 5, `code` `conflict`, no HTTP status. Read `details.existing_target_url`, `details.requested_target_url`, `details.existing_id`, and `details.existing_short_url`. The existing row stays. Pick a new slug or run `winks update EXISTING_ID NEW_URL`.
+- A destination on the shortener host is not a local error. The server still answers `Invalid targetURL: selfLoop`.
 
 `--idempotent` without `--slug` is exit 2. Do not retry a bare create; it will conflict again.
 
