@@ -179,7 +179,7 @@ Branch on `code` when you can. The process status is the fallback.
 
 ## Slugs and destinations
 
-Custom slugs are 1–32 ASCII letters or digits, case-sensitive. These names are reserved, case-insensitively, and checked before the character rules: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`.
+Custom slugs are 1–32 ASCII letters or digits, case-sensitive. These names are reserved, case-insensitively, and checked before the character rules: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`, `sitemap.xml`, `favicon.svg`, `apple-touch-icon.png`, `site.webmanifest`, `og.png`, `winks`, `assets`, `index.html`, `og-image.png`, `icon-32.png`, `icon-192.png`, `icon-512.png`.
 
 Local slug failures use the server's reason strings: `Invalid slug: reserved`, `Invalid slug: invalidLength`, `Invalid slug: invalidCharacters`.
 

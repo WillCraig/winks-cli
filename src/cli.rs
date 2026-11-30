@@ -568,5 +568,38 @@ mod tests {
         assert!(SKILL_MD.contains("winks resolve LINK"));
         assert!(SKILL_MD.contains("does not count a click"));
         assert!(SKILL_MD.contains("counts a click"));
+        assert!(SKILL_MD.contains("Invalid slug: reserved"));
+        let reserved = SKILL_MD
+            .lines()
+            .find(|line| line.contains("checked before the character rules"))
+            .expect("skill reserved-slug line");
+        for slug in [
+            "admin",
+            "login",
+            "logout",
+            "static",
+            "health",
+            "favicon.ico",
+            "robots.txt",
+            "api",
+            "qr",
+            "winks",
+            "assets",
+            "sitemap.xml",
+            "index.html",
+            "favicon.svg",
+            "apple-touch-icon.png",
+            "site.webmanifest",
+            "og.png",
+            "og-image.png",
+            "icon-32.png",
+            "icon-192.png",
+            "icon-512.png",
+        ] {
+            assert!(
+                reserved.contains(&format!("`{slug}`")),
+                "skill omits reserved slug {slug}"
+            );
+        }
     }
 }

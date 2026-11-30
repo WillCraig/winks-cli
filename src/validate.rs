@@ -3,6 +3,8 @@ use crate::error::Error;
 pub const MAX_SLUG_LEN: usize = 32;
 pub const MAX_TARGET_BYTES: usize = 2048;
 
+/// Copied from the server's `reservedSlugs` map. A new reserved name there is a
+/// CLI list update. Checked before length and character rules.
 const RESERVED: &[&str] = &[
     "admin",
     "login",
@@ -13,6 +15,18 @@ const RESERVED: &[&str] = &[
     "robots.txt",
     "api",
     "qr",
+    "sitemap.xml",
+    "favicon.svg",
+    "apple-touch-icon.png",
+    "site.webmanifest",
+    "og.png",
+    "winks",
+    "assets",
+    "index.html",
+    "og-image.png",
+    "icon-32.png",
+    "icon-192.png",
+    "icon-512.png",
 ];
 
 pub fn validate_slug(slug: &str) -> Result<(), Error> {
@@ -130,16 +144,37 @@ mod tests {
         for slug in [
             "admin",
             "ADMIN",
+            "login",
+            "logout",
+            "static",
             "Health",
             "favicon.ico",
             "robots.txt",
-            "qr",
             "api",
+            "qr",
+            "sitemap.xml",
+            "favicon.svg",
+            "apple-touch-icon.png",
+            "site.webmanifest",
+            "og.png",
+            "winks",
+            "Winks",
+            "assets",
+            "ASSETS",
+            "index.html",
+            "og-image.png",
+            "icon-32.png",
+            "icon-192.png",
+            "icon-512.png",
         ] {
             let err = validate_slug(slug).unwrap_err();
             assert_eq!(err.message, "Invalid slug: reserved", "{slug}");
-            assert_eq!(err.exit_code, 3);
+            assert_eq!(err.exit_code, 3, "{slug}");
         }
+        assert_eq!(
+            validate_slug("not.reserved").unwrap_err().message,
+            "Invalid slug: invalidCharacters"
+        );
     }
 
     #[test]

@@ -263,7 +263,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks skill` | Print the bundled agent skill. |
 | `winks completions bash\|zsh\|fish\|powershell\|elvish` | Print a completion script. |
 
-`LINK` is a hyphenated UUID or a slug. Slugs are 1–32 ASCII letters or digits and are case-sensitive. Reserved, case-insensitively: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`.
+`LINK` is a hyphenated UUID or a slug. Slugs are 1–32 ASCII letters or digits and are case-sensitive. Reserved, case-insensitively, and checked before the character rules: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`, `sitemap.xml`, `favicon.svg`, `apple-touch-icon.png`, `site.webmanifest`, `og.png`, `winks`, `assets`, `index.html`, `og-image.png`, `icon-32.png`, `icon-192.png`, `icon-512.png`.
 
 `--idempotent` requires `--slug`. When the stored `targetURL` is exactly the URL you sent, create returns that link with `existed: true`. A different destination is exit 5 and includes both URLs in `details`. The server normalizes destinations, so a repeat with a different spelling of the same URL can still conflict; read `details` and decide.
 
