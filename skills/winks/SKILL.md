@@ -59,7 +59,7 @@ Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Sup
 | `--non-interactive` | Never prompt. |
 | `-y`, `--yes` | Skip the delete confirmation. |
 | `--dry-run` | Do not mutate. Valid for `create`, `update`, `delete`, `open`, `copy`, and `resolve`. Reads may still run. `resolve --dry-run` returns the link and does not HEAD the short URL. |
-| `--retries N` | Retry idempotent GETs, the HEAD from `status --auth`, and the public HEAD from `resolve`, on network errors and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. Mutations are not retried. |
+| `--retries N` | Retry idempotent GETs, `update` (PATCH), the HEAD from `status --auth`, and the public HEAD from `resolve`, on connection failures, timeouts, and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. POST and DELETE are not retried. |
 | `--timeout SECS` | HTTP timeout, 1 through 300. Default 20. |
 | `--url URL` | Server origin, without a path, query, user, or password. |
 | `--token-stdin` | Read the token from stdin. |
@@ -209,11 +209,11 @@ Exit 6 with `status` 401 means the token was sent and rejected. Do not retry it.
 
 ## Retries
 
-Safe to retry: `health`, `status` (including `status --auth`), `list`, `get`, `stats`, `qr`, and `resolve`. Pass `--retries 2` or rerun. Also retry `update` with the same destination; PATCH is idempotent. Retry `delete --yes` only when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
+Safe to retry: `health`, `status` (including `status --auth`), `list`, `get`, `stats`, `qr`, `resolve`, and `update` (PATCH) with the same destination. Pass `--retries 2` or rerun. PATCH is idempotent, so `--retries` applies to connect failures, timeouts, and HTTP 502, 503, and 504. POST and DELETE are not retried. Retry `delete --yes` only by running it again when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
 
 Do not retry `create` unless you send `--idempotent` and a slug. A retried create without a slug can insert a second link. A network error on create can mean the link was stored; look it up with `winks get SLUG` before creating again.
 
-Retry exit 7. Retry exit 8 when `status` is 502, 503, or 504. Do not retry 400, 401, 404, or 409. Production HTTP 500 hides the reason as `Something went wrong.` Back off and retry reads. For a custom slug, retry create with `--idempotent`.
+Retry exit 7. Retry exit 8 when `status` is 502, 503, or 504, including on `update`. Do not retry 400, 401, 404, 409, or 500. Production HTTP 500 hides the reason as `Something went wrong.` Back off and retry reads and `update`. For a custom slug, retry create with `--idempotent`.
 
 ## Delete and dry run
 

@@ -1023,3 +1023,204 @@ async fn reserved_slugs_fail_locally_and_send_no_request() {
         "a reserved slug must not reach the server"
     );
 }
+
+const LINK_ID: &str = "550E8400-E29B-41D4-A716-446655440000";
+
+fn patch_count(requests: &[wiremock::Request]) -> usize {
+    requests
+        .iter()
+        .filter(|request| request.method.as_str() == "PATCH")
+        .count()
+}
+
+struct StatusThenSuccess {
+    hits: AtomicUsize,
+    first_status: u16,
+    success: Value,
+}
+
+impl Respond for StatusThenSuccess {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        if self.hits.fetch_add(1, Ordering::SeqCst) == 0 {
+            ResponseTemplate::new(self.first_status)
+                .set_body_json(json!({"error": true, "reason": "unavailable"}))
+        } else {
+            ResponseTemplate::new(200).set_body_json(self.success.clone())
+        }
+    }
+}
+
+struct DelayedThenSuccess {
+    hits: AtomicUsize,
+    success: Value,
+}
+
+impl Respond for DelayedThenSuccess {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        if self.hits.fetch_add(1, Ordering::SeqCst) == 0 {
+            ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3))
+        } else {
+            ResponseTemplate::new(200).set_body_json(self.success.clone())
+        }
+    }
+}
+
+async fn mount_link_lookup(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(docs()))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn update_retries_gateway_timeouts_and_leaves_post_and_delete_alone() {
+    let updated = link(
+        LINK_ID,
+        "docs",
+        "https://example.com/new",
+        "2026-01-02T03:04:05Z",
+        0,
+    );
+    for status in [502_u16, 503, 504] {
+        let server = MockServer::start().await;
+        mount_link_lookup(&server).await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/api/links/{LINK_ID}")))
+            .and(body_json(json!({"targetURL": "https://example.com/new"})))
+            .respond_with(StatusThenSuccess {
+                hits: AtomicUsize::new(0),
+                first_status: status,
+                success: updated.clone(),
+            })
+            .mount(&server)
+            .await;
+        let run = execute(authed(&server.uri()).args([
+            "--retries",
+            "1",
+            "--json",
+            "update",
+            LINK_ID,
+            "https://example.com/new",
+        ]));
+        assert_eq!(run.code, 0, "HTTP {status}: {}", run.stderr);
+        assert_eq!(
+            json_value(&run.stdout)["link"]["targetURL"],
+            "https://example.com/new"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(patch_count(&requests), 2, "HTTP {status}");
+    }
+
+    let timed_out = MockServer::start().await;
+    mount_link_lookup(&timed_out).await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(DelayedThenSuccess {
+            hits: AtomicUsize::new(0),
+            success: updated.clone(),
+        })
+        .mount(&timed_out)
+        .await;
+    let run = execute(authed(&timed_out.uri()).args([
+        "--timeout",
+        "1",
+        "--retries",
+        "1",
+        "--json",
+        "update",
+        LINK_ID,
+        "https://example.com/new",
+    ]));
+    assert_eq!(run.code, 0, "timeout: {}", run.stderr);
+    assert_eq!(
+        patch_count(&timed_out.received_requests().await.unwrap()),
+        2
+    );
+
+    let once = MockServer::start().await;
+    mount_link_lookup(&once).await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({
+            "error": true,
+            "reason": "Something went wrong."
+        })))
+        .mount(&once)
+        .await;
+    let failed = execute(authed(&once.uri()).args([
+        "--retries",
+        "3",
+        "--json",
+        "update",
+        LINK_ID,
+        "https://example.com/new",
+    ]));
+    assert_eq!(failed.code, 8, "{}", failed.stderr);
+    assert_eq!(json_value(&failed.stderr)["status"], 500);
+    assert_eq!(
+        patch_count(&once.received_requests().await.unwrap()),
+        1,
+        "HTTP 500 is not retried"
+    );
+
+    let create_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(502).set_body_json(json!({
+            "error": true,
+            "reason": "bad gateway"
+        })))
+        .mount(&create_server)
+        .await;
+    let created = execute(authed(&create_server.uri()).args([
+        "--retries",
+        "3",
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+    ]));
+    assert_eq!(created.code, 8, "{}", created.stderr);
+    let posts = create_server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .count();
+    assert_eq!(posts, 1, "POST stays unretried");
+
+    let delete_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&delete_server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+            "error": true,
+            "reason": "unavailable"
+        })))
+        .mount(&delete_server)
+        .await;
+    let deleted = execute(authed(&delete_server.uri()).args([
+        "--retries",
+        "3",
+        "--yes",
+        "--json",
+        "delete",
+        "docs",
+    ]));
+    assert_eq!(deleted.code, 8, "{}", deleted.stderr);
+    let deletes = delete_server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.method.as_str() == "DELETE")
+        .count();
+    assert_eq!(deletes, 1, "DELETE stays unretried");
+}
