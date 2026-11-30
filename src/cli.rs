@@ -108,9 +108,9 @@ Examples:
   winks --json create https://example.com/docs --slug docs --idempotent
 
 --idempotent requires --slug. It returns the existing link when the stored
-targetURL is exactly the destination you sent. The server may normalize URLs,
-so a repeat with the original spelling can still conflict; the error includes
-both destinations.")]
+targetURL and this destination match after the server's normalization
+(percent-encoding and IDNA). A different destination is a conflict and
+includes both URLs. Self-loop checks stay on the server.")]
     Create(CreateArgs),
     /// Create links from list JSON or a slug/targetURL TSV.
     #[command(after_help = "\
@@ -596,6 +596,8 @@ mod tests {
         assert!(SKILL_MD.contains("| 6 | `unauthorized` |"));
         assert!(SKILL_MD.contains("confirmation_required"));
         assert!(SKILL_MD.contains("--idempotent"));
+        assert!(SKILL_MD.contains("after server normalization"));
+        assert!(SKILL_MD.contains("Invalid targetURL: selfLoop"));
         assert!(SKILL_MD.contains("WINKS_TOKEN"));
         assert!(SKILL_MD.contains("schema_version"));
         assert!(SKILL_MD.contains("winks status --auth"));

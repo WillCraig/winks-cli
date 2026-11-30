@@ -268,7 +268,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 
 `LINK` is a hyphenated UUID or a slug. Slugs are 1–32 ASCII letters or digits and are case-sensitive. Reserved, case-insensitively, and checked before the character rules: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`, `sitemap.xml`, `favicon.svg`, `apple-touch-icon.png`, `site.webmanifest`, `og.png`, `winks`, `assets`, `index.html`, `og-image.png`, `icon-32.png`, `icon-192.png`, `icon-512.png`.
 
-`--idempotent` requires `--slug`. When the stored `targetURL` is exactly the URL you sent, create returns that link with `existed: true`. A different destination is exit 5 and includes both URLs in `details`. The server normalizes destinations, so a repeat with a different spelling of the same URL can still conflict; read `details` and decide.
+`--idempotent` requires `--slug`. Create compares the stored `targetURL` with the destination after the server's normalization (percent-encoding and IDNA for a non-ASCII host; scheme case and ASCII host spelling stay as stored). When those forms are equal, create returns the stored link with `existed: true` and does not POST. A different destination is exit 5 and includes `existing_target_url`, `requested_target_url`, `existing_id`, and `existing_short_url`. The existing link stays in place. Self-loop checks stay on the server.
 
 Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--non-interactive`, `-y`/`--yes`, `--dry-run`, `--retries N` (0–8, default 0), `--timeout SECS` (1–300, default 20), `--url`, `--token-stdin`.
 

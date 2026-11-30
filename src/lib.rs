@@ -13,6 +13,7 @@ mod output;
 mod qr_render;
 mod query;
 mod system;
+mod target_url;
 mod token;
 mod validate;
 

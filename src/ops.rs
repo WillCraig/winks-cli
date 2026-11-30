@@ -18,6 +18,7 @@ use crate::output::{
 use crate::qr_render;
 use crate::query::{apply_list_query, ListQuery};
 use crate::system;
+use crate::target_url::equivalent_target_urls;
 use crate::validate::{classify_link_ref, validate_slug, validate_target_url, LinkRef};
 
 pub struct App {
@@ -79,13 +80,7 @@ pub fn create(
                 return Err(err);
             };
             match find_slug(app, slug)? {
-                Some(existing) if existing.target_url == target => Ok(Box::new(CreateView {
-                    dry_run: false,
-                    existed: true,
-                    link: Some(existing),
-                    request: None,
-                })),
-                Some(existing) => Err(destination_mismatch(&existing, target)),
+                Some(existing) => same_destination(existing, target, false),
                 None => Err(err),
             }
         }
@@ -451,7 +446,7 @@ pub fn load_runtime_url(
 }
 
 fn same_destination(existing: Link, target: &str, dry_run: bool) -> Result<Box<dyn View>, Error> {
-    if existing.target_url != target {
+    if !equivalent_target_urls(&existing.target_url, target) {
         return Err(destination_mismatch(&existing, target));
     }
     Ok(Box::new(CreateView {

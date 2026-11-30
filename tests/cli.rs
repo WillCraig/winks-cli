@@ -391,6 +391,147 @@ async fn idempotent_create_matches_the_stored_destination() {
         different["details"]["requested_target_url"],
         "https://example.com/other"
     );
+    assert_eq!(
+        different["details"]["existing_id"],
+        "550E8400-E29B-41D4-A716-446655440000"
+    );
+    assert_eq!(
+        different["details"]["existing_short_url"],
+        "https://willc.pro/docs"
+    );
+}
+
+#[tokio::test]
+async fn idempotent_create_matches_a_normalized_destination() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [
+            link(
+                "550E8400-E29B-41D4-A716-446655440000",
+                "docs",
+                "https://example.com/a%20b",
+                "2026-01-02T03:04:05Z",
+                0,
+            ),
+            link(
+                "550E8400-E29B-41D4-A716-446655440001",
+                "jp",
+                "https://xn--r8jz45g.xn--zckzah/x",
+                "2026-01-02T03:04:05Z",
+                0,
+            ),
+        ]})))
+        .mount(&server)
+        .await;
+
+    let spaced = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/a b",
+        "--slug",
+        "docs",
+        "--idempotent",
+    ]));
+    assert_eq!(spaced.code, 0, "{}", spaced.stderr);
+    let spaced = json_value(&spaced.stdout);
+    assert_eq!(spaced["existed"], true);
+    assert_eq!(spaced["link"]["targetURL"], "https://example.com/a%20b");
+    assert_eq!(spaced["link"]["slug"], "docs");
+
+    let idna = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://例え.テスト/x",
+        "--slug",
+        "jp",
+        "--idempotent",
+    ]));
+    assert_eq!(idna.code, 0, "{}", idna.stderr);
+    let idna = json_value(&idna.stdout);
+    assert_eq!(idna["existed"], true);
+    assert_eq!(
+        idna["link"]["targetURL"],
+        "https://xn--r8jz45g.xn--zckzah/x"
+    );
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+}
+
+#[tokio::test]
+async fn idempotent_create_recovers_a_normalized_lost_create() {
+    let server = MockServer::start().await;
+    let stored = link(
+        "550E8400-E29B-41D4-A716-446655440000",
+        "docs",
+        "https://example.com/a%20b",
+        "2026-01-02T03:04:05Z",
+        0,
+    );
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(CountingJson {
+            hits: AtomicUsize::new(0),
+            first: json!({"links": []}),
+            rest: json!({"links": [stored]}),
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": true,
+            "reason": "Slug 'docs' is already in use."
+        })))
+        .mount(&server)
+        .await;
+    let recovered = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/a b",
+        "--slug",
+        "docs",
+        "--idempotent",
+    ]));
+    assert_eq!(recovered.code, 0, "{}", recovered.stderr);
+    let recovered = json_value(&recovered.stdout);
+    assert_eq!(recovered["existed"], true);
+    assert_eq!(recovered["link"]["targetURL"], "https://example.com/a%20b");
+}
+
+#[tokio::test]
+async fn self_loop_detection_stays_on_the_server() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": true,
+            "reason": "Invalid targetURL: selfLoop"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let rejected = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://willc.pro/x",
+        "--slug",
+        "loop",
+        "--idempotent",
+    ]));
+    assert_eq!(rejected.code, 3, "{}", rejected.stderr);
+    let rejected = json_value(&rejected.stderr);
+    assert_eq!(rejected["reason"], "Invalid targetURL: selfLoop");
+    assert_eq!(rejected["status"], 400);
 }
 
 #[tokio::test]
