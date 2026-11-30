@@ -4,7 +4,7 @@ use clap::ValueEnum;
 use comfy_table::{ContentArrangement, Table};
 use serde_json::{Map, Value};
 
-use crate::error::Error;
+use crate::error::{Error, EXIT_CONFLICT};
 use crate::model::{Link, RequestPreview};
 use crate::SCHEMA_VERSION;
 
@@ -41,6 +41,9 @@ pub trait View {
     }
     fn stderr_prefix(&self, _format: OutputFormat) -> Option<&str> {
         None
+    }
+    fn exit_code(&self) -> i32 {
+        0
     }
 }
 
@@ -144,7 +147,7 @@ pub fn resolve_format(
 
 fn envelope(view: &dyn View) -> Value {
     let mut map = Map::new();
-    map.insert("ok".into(), Value::Bool(true));
+    map.insert("ok".into(), Value::Bool(view.exit_code() == 0));
     map.insert("schema_version".into(), Value::from(SCHEMA_VERSION));
     map.insert("command".into(), Value::String(view.command().to_string()));
     if let Value::Object(fields) = view.json_body() {
@@ -308,6 +311,118 @@ impl View for CreateView {
     fn quiet_line(&self) -> Option<String> {
         self.link.as_ref().map(|link| link.short_url.clone())
     }
+}
+
+pub struct ImportRowView {
+    pub index: usize,
+    pub slug: Option<String>,
+    pub target_url: String,
+    pub existed: bool,
+    pub link: Option<Value>,
+    pub request: Option<Value>,
+    pub details: Option<Value>,
+}
+
+pub struct ImportView {
+    pub dry_run: bool,
+    pub created: usize,
+    pub existed: usize,
+    pub conflicts: usize,
+    pub rows: Vec<ImportRowView>,
+}
+
+impl View for ImportView {
+    fn command(&self) -> &'static str {
+        "import"
+    }
+    fn json_body(&self) -> Value {
+        object([
+            ("dry_run", Value::Bool(self.dry_run)),
+            ("created", Value::from(self.created)),
+            ("existed", Value::from(self.existed)),
+            ("conflicts", Value::from(self.conflicts)),
+            (
+                "rows",
+                Value::Array(self.rows.iter().map(import_row_json).collect()),
+            ),
+        ])
+    }
+    fn plain(&self) -> String {
+        import_plain(self)
+    }
+    fn table(&self) -> String {
+        import_plain(self)
+    }
+    fn quiet_line(&self) -> Option<String> {
+        let urls: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| row.link.as_ref()?.get("shortURL")?.as_str())
+            .map(str::to_string)
+            .collect();
+        if urls.is_empty() {
+            None
+        } else {
+            Some(urls.join("\n"))
+        }
+    }
+    fn exit_code(&self) -> i32 {
+        if self.conflicts == 0 {
+            0
+        } else {
+            EXIT_CONFLICT
+        }
+    }
+}
+
+fn import_row_json(row: &ImportRowView) -> Value {
+    let mut map = Map::new();
+    map.insert("index".into(), Value::from(row.index));
+    map.insert(
+        "slug".into(),
+        match &row.slug {
+            Some(slug) => Value::String(slug.clone()),
+            None => Value::Null,
+        },
+    );
+    map.insert("targetURL".into(), Value::String(row.target_url.clone()));
+    if row.existed {
+        map.insert("existed".into(), Value::Bool(true));
+    }
+    if let Some(link) = &row.link {
+        map.insert("link".into(), link.clone());
+    }
+    if let Some(request) = &row.request {
+        map.insert("request".into(), request.clone());
+    }
+    if let Some(details) = &row.details {
+        map.insert("details".into(), details.clone());
+    }
+    Value::Object(map)
+}
+
+fn import_plain(view: &ImportView) -> String {
+    let mut out = format!(
+        "dry_run={}\ncreated={}\nexisted={}\nconflicts={}\n",
+        view.dry_run, view.created, view.existed, view.conflicts
+    );
+    for row in &view.rows {
+        let outcome = if row.details.is_some() {
+            "conflict"
+        } else if row.request.is_some() {
+            "request"
+        } else if row.existed {
+            "existed"
+        } else {
+            "created"
+        };
+        let slug = row.slug.as_deref().unwrap_or("");
+        out.push_str(&format!(
+            "{}\t{slug}\t{outcome}\t{}\n",
+            row.index, row.target_url
+        ));
+    }
+    out
 }
 
 impl CreateView {

@@ -5,6 +5,7 @@ mod cli;
 mod client;
 mod config;
 mod error;
+mod import;
 mod keychain;
 mod model;
 mod ops;

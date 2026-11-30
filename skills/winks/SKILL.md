@@ -58,7 +58,7 @@ Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Sup
 | `-q`, `--quiet` | Print only the short URL. Conflicts with `--json`. |
 | `--non-interactive` | Never prompt. |
 | `-y`, `--yes` | Skip the delete confirmation. |
-| `--dry-run` | Do not mutate. Valid for `create`, `update`, `delete`, `open`, `copy`, and `resolve`. Reads may still run. `resolve --dry-run` returns the link and does not HEAD the short URL. |
+| `--dry-run` | Do not mutate. Valid for `create`, `import`, `update`, `delete`, `open`, `copy`, and `resolve`. Reads may still run. `import --dry-run` prints each create request and does not POST. `resolve --dry-run` returns the link and does not HEAD the short URL. |
 | `--retries N` | Retry idempotent GETs, `update` (PATCH), the HEAD from `status --auth`, and the public HEAD from `resolve`, on connection failures, timeouts, and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. POST and DELETE are not retried. |
 | `--timeout SECS` | HTTP timeout, 1 through 300. Default 20. |
 | `--url URL` | Server origin, without a path, query, user, or password. |
@@ -72,6 +72,7 @@ The client does not follow redirects. A 301 or 302 is an error. Point `WINKS_URL
 
 ```sh
 winks create TARGET [--slug SLUG] [--idempotent]
+winks import FILE                 # list JSON or slug/targetURL TSV
 winks list [--slug SUBSTR] [--target SUBSTR] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
 winks get LINK
 winks update LINK TARGET          # alias: edit
@@ -134,6 +135,7 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | Command | Success fields |
 | --- | --- |
 | `create` | `dry_run`, `existed`, optional `link`, optional `request` |
+| `import` | `dry_run`, `created`, `existed`, `conflicts`, `rows`. Exit 5 when `conflicts` is not zero. The summary stays on stdout and `ok` is false. |
 | `get` | `link` |
 | `list` | `total`, `returned`, `links` |
 | `update` | `dry_run`, `link`, optional `request`. On a dry run, `link` is the current row and `request` is the PATCH. |
@@ -229,6 +231,16 @@ winks --json --dry-run delete docs
 ```
 
 Dry-run create without `--idempotent` makes no request. Dry-run update and delete load the current link, then skip the mutation. On a dry-run update, `link` is still the old destination.
+
+## Import
+
+`winks list --json` is the file `winks import` reads back. A TSV of `slug` and `targetURL` also works. The `slug\ttargetURL` header is optional. An empty slug lets the server generate one.
+
+Each row uses the create path. A row with a slug is idempotent, so it uses the same destination comparison as `winks create --idempotent`. `--dry-run` prints the POST a new row would send and performs no POST. An existing idempotent row still reads the list.
+
+The summary is one JSON object on stdout: `created`, `existed`, `conflicts`, and `rows`. A created or existing row has `link`. A row that already existed also has `existed: true`. A dry-run create has `request` instead of `link` and does not increment `created`. A conflict has `details` and no `link`. Read `details.existing_target_url`, `details.requested_target_url`, `details.existing_id`, and `details.existing_short_url`.
+
+A conflict does not stop the file. When any row conflicted, the process exits 5, `ok` is false, and stderr is empty. Import does not delete. Any other error stops the file. Rows already created in that run stay, and the error includes `details.index`.
 
 ## Tests and cleanup
 

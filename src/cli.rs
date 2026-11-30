@@ -19,6 +19,7 @@ const EXAMPLES: &str = "\
 Examples:
   winks auth login
   winks create https://example.com/docs --slug docs
+  winks import links.json
   winks --json list --sort clicks --limit 10
   winks update docs https://example.com/handbook
   winks --yes delete docs
@@ -111,6 +112,20 @@ targetURL is exactly the destination you sent. The server may normalize URLs,
 so a repeat with the original spelling can still conflict; the error includes
 both destinations.")]
     Create(CreateArgs),
+    /// Create links from list JSON or a slug/targetURL TSV.
+    #[command(after_help = "\
+Examples:
+  winks import links.json
+  winks --dry-run import links.tsv
+
+The file is `winks list --json` (a links array of slug and targetURL) or a
+TSV of those two columns. An empty slug lets the server generate one. Each
+row uses the create path, and a slug is idempotent. A conflict is recorded
+and the rest of the file still runs. Import does not delete.")]
+    Import {
+        /// Path to the JSON or TSV file.
+        file: PathBuf,
+    },
     /// List links. Filtering and sorting happen in the client.
     List(ListArgs),
     /// Fetch one link by UUID or slug.
@@ -257,7 +272,7 @@ pub fn execute() -> i32 {
             match output::render(view.as_ref(), format)
                 .and_then(|rendered| output::write_rendered(&rendered))
             {
-                Ok(()) => EXIT_OK,
+                Ok(()) => view.exit_code(),
                 Err(err) => report(err, format),
             }
         }
@@ -383,6 +398,7 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         Command::Create(args) => {
             ops::create(&app, &args.target, args.slug.as_deref(), args.idempotent)
         }
+        Command::Import { file } => ops::import_file(&app, file),
         Command::List(args) => {
             if args.slug.as_deref().is_some_and(str::is_empty)
                 || args.target.as_deref().is_some_and(str::is_empty)
@@ -449,6 +465,7 @@ fn ensure_dry_run(cli: &Cli) -> Result<(), Error> {
     let allowed = matches!(
         cli.command,
         Command::Create(_)
+            | Command::Import { .. }
             | Command::Update(_)
             | Command::Delete(_)
             | Command::Open(_)
@@ -459,7 +476,7 @@ fn ensure_dry_run(cli: &Cli) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::usage(
-            "`--dry-run` applies to create, update, delete, open, copy, and resolve.",
+            "`--dry-run` applies to create, import, update, delete, open, copy, and resolve.",
         ))
     }
 }
@@ -624,5 +641,13 @@ mod tests {
         assert!(SKILL_MD.contains("OSC 52"));
         assert!(SKILL_MD.contains("`rendering` is `terminal`"));
         assert!(SKILL_MD.contains("`osc52`"));
+    }
+
+    #[test]
+    fn skill_documents_import() {
+        assert!(SKILL_MD.contains("winks import FILE"));
+        assert!(SKILL_MD.contains("`created`, `existed`, `conflicts`"));
+        assert!(SKILL_MD.contains("Import does not delete"));
+        assert!(SKILL_MD.contains("same destination comparison"));
     }
 }

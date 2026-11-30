@@ -36,7 +36,7 @@ Concretely, for each command the CLI sends requests to one server origin (see [A
 | `HEAD /api/links` | Yes | `winks status --auth`. Falls back to `GET /api/links` when HEAD is not implemented. |
 | `GET /qr/:slug` | No | `winks qr` |
 | `GET /api/links` | Yes | `winks list`, `winks stats`, and looking a link up by slug |
-| `POST /api/links` | Yes | `winks create` |
+| `POST /api/links` | Yes | `winks create`, `winks import` |
 | `GET /api/links/:id` | Yes | Looking a link up by UUID |
 | `PATCH /api/links/:id` | Yes | `winks update` |
 | `DELETE /api/links/:id` | Yes | `winks delete` |
@@ -247,6 +247,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | Command | What it does |
 | --- | --- |
 | `winks create TARGET [--slug SLUG] [--idempotent]` | Create a link. Omit `--slug` for a server-generated slug. |
+| `winks import FILE` | Create each row from list JSON or a slug/targetURL TSV. |
 | `winks list [--slug SUBSTR] [--target SUBSTR] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | List links. Filter, sort, and limit run in the client. |
 | `winks get LINK` | Fetch one link by UUID or slug. |
 | `winks update LINK TARGET` | Change the destination. Alias: `edit`. |
@@ -262,6 +263,8 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks config show\|path\|set\|unset` | Config file. The only key is `url`. |
 | `winks skill` | Print the bundled agent skill. |
 | `winks completions bash\|zsh\|fish\|powershell\|elvish` | Print a completion script. |
+
+`winks import FILE` reads `winks list --json`, or a TSV of `slug` and `targetURL`. The header line is optional, and an empty slug lets the server generate one. Each row uses the create path. A row with a slug is idempotent. `--dry-run` prints the requests and does not POST. A conflict is recorded, later rows still run, and the process exits 5 with the summary on stdout. Import does not delete.
 
 `LINK` is a hyphenated UUID or a slug. Slugs are 1–32 ASCII letters or digits and are case-sensitive. Reserved, case-insensitively, and checked before the character rules: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`, `sitemap.xml`, `favicon.svg`, `apple-touch-icon.png`, `site.webmanifest`, `og.png`, `winks`, `assets`, `index.html`, `og-image.png`, `icon-32.png`, `icon-192.png`, `icon-512.png`.
 

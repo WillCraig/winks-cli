@@ -7,12 +7,13 @@ use serde_json::json;
 use crate::client::Client;
 use crate::config::{self, ResolvedUrl};
 use crate::error::{no_token, Error};
+use crate::import::{parse_import, ImportSource};
 use crate::keychain;
 use crate::model::{Link, RequestPreview};
 use crate::output::{
     AuthLoginView, AuthLogoutView, AuthStatusView, ConfigPathView, ConfigShowView, ConfigWriteView,
-    CopyView, CreateView, DeleteView, GetView, HealthView, ListView, OpenView, QrBody, QrView,
-    ResolveView, StatsView, StatusView, UpdateView, View,
+    CopyView, CreateView, DeleteView, GetView, HealthView, ImportRowView, ImportView, ListView,
+    OpenView, QrBody, QrView, ResolveView, StatsView, StatusView, UpdateView, View,
 };
 use crate::qr_render;
 use crate::query::{apply_list_query, ListQuery};
@@ -543,6 +544,104 @@ fn authed(app: &App) -> Result<Client, Error> {
 
 fn anonymous(app: &App) -> Result<Client, Error> {
     Client::new(&app.base_url, None, app.timeout, app.retries)
+}
+
+pub fn import_file(app: &App, path: &Path) -> Result<Box<dyn View>, Error> {
+    let text = fs::read_to_string(path).map_err(|err| {
+        Error::io(std::io::Error::other(format!(
+            "Could not read {}: {err}",
+            path.display()
+        )))
+    })?;
+    let sources = parse_import(&text)?;
+    for (index, source) in sources.iter().enumerate() {
+        validate_import_source(index, source)?;
+    }
+    let mut rows = Vec::with_capacity(sources.len());
+    let mut created = 0;
+    let mut existed = 0;
+    let mut conflicts = 0;
+    for (index, source) in sources.iter().enumerate() {
+        let row = import_one(app, index, source)?;
+        if row.details.is_some() {
+            conflicts += 1;
+        } else if row.existed {
+            existed += 1;
+        } else if row.link.is_some() {
+            created += 1;
+        }
+        rows.push(row);
+    }
+    Ok(Box::new(ImportView {
+        dry_run: app.dry_run,
+        created,
+        existed,
+        conflicts,
+        rows,
+    }))
+}
+
+fn validate_import_source(index: usize, source: &ImportSource) -> Result<(), Error> {
+    validate_target_url(&source.target_url).map_err(|err| annotate_import_row(err, index))?;
+    if let Some(slug) = &source.slug {
+        validate_slug(slug).map_err(|err| annotate_import_row(err, index))?;
+    }
+    Ok(())
+}
+
+fn import_one(app: &App, index: usize, source: &ImportSource) -> Result<ImportRowView, Error> {
+    let idempotent = source.slug.is_some();
+    match create(app, &source.target_url, source.slug.as_deref(), idempotent) {
+        Ok(view) => Ok(row_from_create(index, source, view.as_ref())),
+        Err(err) if err.code == "conflict" => Ok(ImportRowView {
+            index,
+            slug: source.slug.clone(),
+            target_url: source.target_url.clone(),
+            existed: false,
+            link: None,
+            request: None,
+            details: Some(match err.details {
+                Some(details) => details,
+                None => json!({ "message": err.message }),
+            }),
+        }),
+        Err(err) => Err(annotate_import_row(err, index)),
+    }
+}
+
+fn row_from_create(index: usize, source: &ImportSource, view: &dyn View) -> ImportRowView {
+    let body = view.json_body();
+    let existed = body
+        .get("existed")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    ImportRowView {
+        index,
+        slug: source.slug.clone(),
+        target_url: source.target_url.clone(),
+        existed,
+        link: json_field(&body, "link"),
+        request: json_field(&body, "request"),
+        details: None,
+    }
+}
+
+fn json_field(body: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+    body.get(key).filter(|value| !value.is_null()).cloned()
+}
+
+fn annotate_import_row(mut err: Error, index: usize) -> Error {
+    let mut details = match err.details.take() {
+        Some(serde_json::Value::Object(map)) => map,
+        Some(other) => {
+            let mut map = serde_json::Map::new();
+            map.insert("cause".into(), other);
+            map
+        }
+        None => serde_json::Map::new(),
+    };
+    details.insert("index".into(), json!(index));
+    err.with_details(serde_json::Value::Object(details))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
