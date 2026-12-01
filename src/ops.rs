@@ -16,7 +16,7 @@ use crate::output::{
     OpenView, QrBody, QrView, ResolveView, StatsView, StatusView, UpdateView, View,
 };
 use crate::qr_render;
-use crate::query::{apply_list_query, ListQuery};
+use crate::query::{apply_list_query, apply_stats_query, ListQuery, StatsQuery};
 use crate::system;
 use crate::target_url::equivalent_target_urls;
 use crate::validate::{classify_link_ref, validate_slug, validate_target_url, LinkRef};
@@ -154,13 +154,22 @@ pub fn delete(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
     }))
 }
 
-pub fn stats(app: &App, name: Option<&str>) -> Result<Box<dyn View>, Error> {
-    let links = if let Some(name) = name {
-        vec![resolve(app, name)?]
-    } else {
-        authed(app)?.list()?
-    };
-    Ok(Box::new(StatsView { links }))
+pub fn stats(app: &App, name: Option<&str>, query: StatsQuery) -> Result<Box<dyn View>, Error> {
+    if let Some(name) = name {
+        let link = resolve(app, name)?;
+        let total_clicks = link.click_count;
+        return Ok(Box::new(StatsView {
+            total_clicks,
+            matched: 1,
+            links: vec![link],
+        }));
+    }
+    let listed = apply_stats_query(authed(app)?.list()?, &query);
+    Ok(Box::new(StatsView {
+        total_clicks: listed.total_clicks,
+        matched: listed.matched,
+        links: listed.links,
+    }))
 }
 
 pub fn qr(

@@ -32,9 +32,31 @@ impl SortKey {
 pub struct ListQuery {
     pub slug: Option<String>,
     pub target: Option<String>,
+    pub min_clicks: Option<i64>,
+    pub max_clicks: Option<i64>,
     pub sort: SortKey,
     pub order: SortOrder,
     pub limit: Option<usize>,
+}
+
+/// Filters for `stats` when no link argument is given.
+///
+/// `sort` and `order` are optional so an unfiltered `stats` keeps the server's
+/// order. `total_clicks` is summed after the click window and before `limit`.
+#[derive(Debug, Clone)]
+pub struct StatsQuery {
+    pub min_clicks: Option<i64>,
+    pub max_clicks: Option<i64>,
+    pub sort: Option<SortKey>,
+    pub order: Option<SortOrder>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatsListed {
+    pub total_clicks: i64,
+    pub matched: usize,
+    pub links: Vec<Link>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,12 +73,48 @@ pub fn apply_list_query(mut links: Vec<Link>, query: &ListQuery) -> Listed {
         let needle = target.to_lowercase();
         links.retain(|link| link.target_url.to_lowercase().contains(&needle));
     }
+    retain_click_bounds(&mut links, query.min_clicks, query.max_clicks);
     links.sort_by(|left, right| compare_links(left, right, query.sort, query.order));
     let total = links.len();
     if let Some(limit) = query.limit {
         links.truncate(limit);
     }
     Listed { total, links }
+}
+
+pub fn apply_stats_query(mut links: Vec<Link>, query: &StatsQuery) -> StatsListed {
+    retain_click_bounds(&mut links, query.min_clicks, query.max_clicks);
+    match (query.sort, query.order) {
+        (Some(sort), order) => {
+            let order = order.unwrap_or_else(|| sort.default_order());
+            links.sort_by(|left, right| compare_links(left, right, sort, order));
+        }
+        (None, Some(order)) => {
+            links.sort_by(|left, right| compare_links(left, right, SortKey::Created, order));
+        }
+        (None, None) => {}
+    }
+    let total_clicks = links
+        .iter()
+        .fold(0i64, |sum, link| sum.saturating_add(link.click_count));
+    let matched = links.len();
+    if let Some(limit) = query.limit {
+        links.truncate(limit);
+    }
+    StatsListed {
+        total_clicks,
+        matched,
+        links,
+    }
+}
+
+fn retain_click_bounds(links: &mut Vec<Link>, min_clicks: Option<i64>, max_clicks: Option<i64>) {
+    if let Some(min_clicks) = min_clicks {
+        links.retain(|link| link.click_count >= min_clicks);
+    }
+    if let Some(max_clicks) = max_clicks {
+        links.retain(|link| link.click_count <= max_clicks);
+    }
 }
 
 fn compare_links(left: &Link, right: &Link, sort: SortKey, order: SortOrder) -> Ordering {
@@ -131,6 +189,8 @@ mod tests {
         let query = ListQuery {
             slug: Some("a".into()),
             target: Some("example.com".into()),
+            min_clicks: None,
+            max_clicks: None,
             sort: SortKey::Clicks,
             order: SortOrder::Desc,
             limit: Some(1),
@@ -146,6 +206,8 @@ mod tests {
         let query = ListQuery {
             slug: Some("A".into()),
             target: None,
+            min_clicks: None,
+            max_clicks: None,
             sort: SortKey::Slug,
             order: SortOrder::Asc,
             limit: None,
@@ -168,6 +230,8 @@ mod tests {
         let query = ListQuery {
             slug: None,
             target: None,
+            min_clicks: None,
+            max_clicks: None,
             sort: SortKey::Created,
             order: SortOrder::Desc,
             limit: None,
@@ -199,6 +263,8 @@ mod tests {
         let query = ListQuery {
             slug: None,
             target: None,
+            min_clicks: None,
+            max_clicks: None,
             sort: SortKey::Created,
             order: SortOrder::Asc,
             limit: None,
@@ -207,5 +273,90 @@ mod tests {
         assert_eq!(created_key(&listed.links[0]).0, 0);
         assert_eq!(listed.links[0].id, "B");
         assert_eq!(listed.links[1].id, "A");
+    }
+
+    #[test]
+    fn click_thresholds_apply_before_limit() {
+        let query = ListQuery {
+            slug: None,
+            target: None,
+            min_clicks: Some(4),
+            max_clicks: Some(5),
+            sort: SortKey::Clicks,
+            order: SortOrder::Desc,
+            limit: Some(1),
+        };
+        let listed = apply_list_query(sample(), &query);
+        assert_eq!(listed.total, 2);
+        assert_eq!(listed.links.len(), 1);
+        assert_eq!(listed.links[0].slug, "Alpha");
+    }
+
+    #[test]
+    fn max_clicks_excludes_higher_counts() {
+        let query = ListQuery {
+            slug: None,
+            target: None,
+            min_clicks: None,
+            max_clicks: Some(1),
+            sort: SortKey::Slug,
+            order: SortOrder::Asc,
+            limit: None,
+        };
+        let slugs: Vec<_> = listed_slugs(&query);
+        assert_eq!(slugs, ["beta"]);
+    }
+
+    #[test]
+    fn stats_query_sums_clicks_before_limit_and_keeps_server_order() {
+        let query = StatsQuery {
+            min_clicks: Some(4),
+            max_clicks: None,
+            sort: None,
+            order: None,
+            limit: Some(1),
+        };
+        let listed = apply_stats_query(sample(), &query);
+        assert_eq!(listed.total_clicks, 10);
+        assert_eq!(listed.matched, 2);
+        assert_eq!(listed.links.len(), 1);
+        assert_eq!(listed.links[0].slug, "Alpha");
+    }
+
+    #[test]
+    fn stats_query_sorts_only_when_asked() {
+        let query = StatsQuery {
+            min_clicks: None,
+            max_clicks: None,
+            sort: Some(SortKey::Slug),
+            order: None,
+            limit: None,
+        };
+        let listed = apply_stats_query(sample(), &query);
+        let slugs: Vec<_> = listed.links.iter().map(|link| link.slug.as_str()).collect();
+        assert_eq!(slugs, ["Alpha", "alpine", "beta"]);
+        assert_eq!(listed.total_clicks, 11);
+    }
+
+    #[test]
+    fn stats_order_without_sort_uses_created() {
+        let query = StatsQuery {
+            min_clicks: None,
+            max_clicks: None,
+            sort: None,
+            order: Some(SortOrder::Asc),
+            limit: None,
+        };
+        let listed = apply_stats_query(sample(), &query);
+        let ids: Vec<_> = listed.links.iter().map(|link| link.id.as_str()).collect();
+        assert_eq!(ids, ["C", "B", "A"]);
+    }
+
+    fn listed_slugs(query: &ListQuery) -> Vec<String> {
+        apply_list_query(sample(), query)
+            .links
+            .into_iter()
+            .map(|link| link.slug)
+            .collect()
     }
 }

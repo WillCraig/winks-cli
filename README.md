@@ -248,11 +248,11 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | --- | --- |
 | `winks create TARGET [--slug SLUG] [--idempotent]` | Create a link. Omit `--slug` for a server-generated slug. |
 | `winks import FILE` | Create each row from list JSON or a slug/targetURL TSV. |
-| `winks list [--slug SUBSTR] [--target SUBSTR] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | List links. Filter, sort, and limit run in the client. |
+| `winks list [--slug SUBSTR] [--target SUBSTR] [--min-clicks N] [--max-clicks N] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | List links. Filter, sort, and limit run in the client. |
 | `winks get LINK` | Fetch one link by UUID or slug. |
 | `winks update LINK TARGET` | Change the destination. Alias: `edit`. |
 | `winks delete LINK` | Delete a link. Requires `--yes` when it cannot prompt. |
-| `winks stats [LINK]` | Click counts for one link, or every link. Alias: `clicks`. |
+| `winks stats [LINK] [--min-clicks N] [--max-clicks N] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | Click counts. A link argument ignores the list filters. Alias: `clicks`. |
 | `winks qr LINK [-o FILE] [--terminal]` | SVG QR code of the short URL, or a Unicode QR with `--terminal`. |
 | `winks open LINK` | Open the short URL in a browser. This counts a click. |
 | `winks resolve LINK` | HEAD the public short URL and print the redirect. This does not count a click. |
@@ -265,6 +265,10 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks completions bash\|zsh\|fish\|powershell\|elvish` | Print a completion script. |
 
 `winks import FILE` reads `winks list --json`, or a TSV of `slug` and `targetURL`. The header line is optional, and an empty slug lets the server generate one. Each row uses the create path. A row with a slug is idempotent. `--dry-run` prints the requests and does not POST. A conflict is recorded, later rows still run, and the process exits 5 with the summary on stdout. Import does not delete.
+
+`winks list --min-clicks` and `--max-clicks` keep links whose `clickCount` is inside the inclusive range. `total` counts those matches before `--limit`. `--min-clicks` greater than `--max-clicks` is exit 3 and makes no request.
+
+`winks stats` without a link uses that click window, plus `--sort`, `--order`, and `--limit`. `total_clicks` is the sum of `clickCount` after the window and before `--limit`. `matched` is how many links were in the window. Omit `--sort` to keep the server's order. `--order` without `--sort` sorts by `created`. `winks stats LINK` returns that one link and ignores those flags.
 
 `LINK` is a hyphenated UUID or a slug. Slugs are 1–32 ASCII letters or digits and are case-sensitive. Reserved, case-insensitively, and checked before the character rules: `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, `qr`, `sitemap.xml`, `favicon.svg`, `apple-touch-icon.png`, `site.webmanifest`, `og.png`, `winks`, `assets`, `index.html`, `og-image.png`, `icon-32.png`, `icon-192.png`, `icon-512.png`.
 
