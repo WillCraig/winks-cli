@@ -165,6 +165,12 @@ and the rest of the file still runs. Import does not delete.")]
         /// Shell to generate completions for.
         shell: Shell,
     },
+    /// Replace an install.sh binary with a checked GitHub Release.
+    ///
+    /// Uses the latest release, or `WINKS_VERSION`. The executable must already
+    /// be in `WINKS_INSTALL_DIR` or `~/.local/bin`. Does not touch the keychain
+    /// or the config file.
+    Upgrade,
 }
 
 #[derive(Subcommand)]
@@ -350,6 +356,9 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
             .map_err(|_| Error::io(io::Error::other("completion script was not UTF-8")))?;
         return Ok(Box::new(output::DocumentView { text }));
     }
+    if let Command::Upgrade = &cli.command {
+        return ops::upgrade(Duration::from_secs(cli.timeout));
+    }
 
     let config_path = config_path_from(std::env::var("WINKS_CONFIG").ok().as_deref())?;
     if let Command::Config {
@@ -476,7 +485,8 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         Command::Auth { .. }
         | Command::Config { .. }
         | Command::Skill
-        | Command::Completions { .. } => unreachable!("handled before the network app was built"),
+        | Command::Completions { .. }
+        | Command::Upgrade => unreachable!("handled before the network app was built"),
     }
 }
 
@@ -494,6 +504,7 @@ fn allow_keychain(command: &Command) -> bool {
         Command::Health
         | Command::Skill
         | Command::Completions { .. }
+        | Command::Upgrade
         | Command::Auth {
             command: AuthCommand::Login | AuthCommand::Logout,
         }
@@ -696,6 +707,9 @@ mod tests {
         assert!(SKILL_MD.contains("--min-clicks"));
         assert!(SKILL_MD.contains("--max-clicks"));
         assert!(SKILL_MD.contains("ignores those flags"));
+        assert!(SKILL_MD.contains("winks upgrade"));
+        assert!(SKILL_MD.contains("brew upgrade winks"));
+        assert!(SKILL_MD.contains("does not read or change the keychain"));
     }
 
     #[test]

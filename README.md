@@ -65,7 +65,7 @@ Upgrade with `brew upgrade winks`. The formula installs shell completions for ba
 curl -fsSL https://raw.githubusercontent.com/WillCraig/winks-cli/main/install.sh | sh
 ```
 
-The script detects your OS and CPU, downloads the matching archive from the latest [GitHub Release](https://github.com/WillCraig/winks-cli/releases), checks it against `SHA256SUMS`, and installs `winks` to `~/.local/bin`. It needs `curl` (or `wget`), `tar`, and `sha256sum` (or `shasum`). It never uses `sudo`.
+The script detects your OS and CPU, downloads the matching archive from the latest [GitHub Release](https://github.com/WillCraig/winks-cli/releases), checks it against `SHA256SUMS`, and installs `winks` to `~/.local/bin`. It needs `curl` (or `wget`), `tar`, and `sha256sum` (or `shasum`). It never uses `sudo`. When it can create the directories under `$HOME`, it also installs bash, zsh, and fish completions. It prints the PowerShell and Elvish one-liners below and does not install those.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ The script detects your OS and CPU, downloads the matching archive from the late
 curl -fsSL https://raw.githubusercontent.com/WillCraig/winks-cli/main/install.sh | WINKS_VERSION=v0.1.0 WINKS_INSTALL_DIR=/usr/local/bin sh
 ```
 
-To upgrade, run the script again. To uninstall, delete the binary (`rm ~/.local/bin/winks`), then optionally the config file (`winks config path`) and the keychain item (`winks auth logout`).
+To upgrade a binary this script installed, run `winks upgrade`. It reads the latest GitHub Release (or `WINKS_VERSION`), checks `SHA256SUMS`, and replaces the executable in `WINKS_INSTALL_DIR` or `~/.local/bin`. It does not change the keychain or the config file. If the running binary is not in that directory, it exits 2 and tells you to use `brew upgrade winks` or `cargo install`. Running this script again also reinstalls. To uninstall, delete the binary (`rm ~/.local/bin/winks`), then optionally the config file (`winks config path`) and the keychain item (`winks auth logout`).
 
 ### Manual download
 
@@ -263,6 +263,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks config show\|path\|set\|unset` | Config file. The only key is `url`. |
 | `winks skill` | Print the bundled agent skill. |
 | `winks completions bash\|zsh\|fish\|powershell\|elvish` | Print a completion script. |
+| `winks upgrade` | Replace an `install.sh` binary with a checked GitHub Release. |
 
 `winks import FILE` reads `winks list --json`, or a TSV of `slug` and `targetURL`. The header line is optional, and an empty slug lets the server generate one. Each row uses the create path. A row with a slug is idempotent. `--dry-run` prints the requests and does not POST. A conflict is recorded, later rows still run, and the process exits 5 with the summary on stdout. Import does not delete.
 
@@ -316,7 +317,11 @@ Per-command success fields are listed in `skills/winks/SKILL.md`.
 winks completions zsh > "${fpath[1]}/_winks"   # or another directory on fpath
 winks completions bash > ~/.local/share/bash-completion/completions/winks
 winks completions fish > ~/.config/fish/completions/winks.fish
+winks completions powershell | Out-String | Invoke-Expression
+winks completions elvish >> ~/.config/elvish/rc.elv
 ```
+
+`install.sh` writes the bash, zsh, and fish scripts itself. Bash lands in `${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/winks` when that directory is under `$HOME`, and otherwise in `~/.local/share/bash-completion/completions`. Fish uses `${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/winks.fish` on the same rule. Zsh is written to the data directory's `zsh/site-functions/_winks`; add that directory to `fpath` if it is not already there. The PowerShell and Elvish lines are printed, not installed.
 
 ## Development
 

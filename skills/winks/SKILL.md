@@ -84,6 +84,7 @@ winks resolve LINK                # HEAD the public short URL; does not count a 
 winks copy LINK
 winks health
 winks status [--auth]             # --auth proves the token; plain status does not send it
+winks upgrade                     # replace an install.sh binary; not brew or cargo
 ```
 
 `LINK` is a hyphenated UUID or a slug. UUIDs are 36 characters, `8-4-4-4-12` hex. Anything else must be a valid slug. Slugs are case-sensitive. `get`, `update`, `delete`, `stats`, `open`, and `copy` need the admin token. `qr SLUG` is public; a token is used only to attach the link record. `qr UUID` needs the token. `qr LINK --terminal` also needs the token, because it encodes `link.shortURL` and does not invent that URL from the API origin.
@@ -100,6 +101,8 @@ winks status [--auth]             # --auth proves the token; plain status does n
 `stats` without a link downloads every link, then applies `--min-clicks`, `--max-clicks`, `--sort`, `--order`, and `--limit` in the client. `total_clicks` is the sum of `clickCount` after the click thresholds and before `--limit`. `matched` is that count. `returned` is the number printed. Omit `--sort` to keep the server's order (newest first). `--order` without `--sort` sorts by `created`. `stats LINK` is one link and ignores those flags. The same inverted click range is exit 3 and makes no request.
 
 `open` follows the short URL in a browser and counts a click. `get`, `stats`, `qr`, `copy`, and `resolve` do not.
+
+`winks upgrade` replaces a binary that `install.sh` put in `WINKS_INSTALL_DIR` or `~/.local/bin`. It downloads the latest GitHub Release, or the tag in `WINKS_VERSION`, checks `SHA256SUMS`, and replaces that executable. `WINKS_RELEASE_BASE` overrides the GitHub repository root used for the download. The command does not read or change the keychain or the config file. If this binary is not in the install directory, it exits 2 and tells you to use `brew upgrade winks` or `cargo install --locked --git https://github.com/WillCraig/winks-cli`. Success fields are `version`, `path`, and `target`. A bad checksum or an archive without a `winks` binary is exit 8 and leaves the installed binary in place.
 
 `winks resolve LINK` loads the link the same way `open` does, then sends `HEAD` to `link.shortURL` with no bearer token and without following redirects. It prints the HTTP status and the `Location` header. Use the public short URL from the link record; do not build one from the API origin. `--dry-run` returns the link and performs no HEAD. A missing `Location`, or a status other than 302, is exit 8 with `status`, `location`, and `link` in `details`. `open` is still the command that counts a click.
 
@@ -158,6 +161,7 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | `config.set` | `config_path`, `url` |
 | `config.unset` | `config_path`, `removed` |
 | `config.path` | `config_path` |
+| `upgrade` | `version`, `path`, `target` |
 
 `token_source` is `stdin`, `env`, `keychain`, or `none`. `url_source` is `flag`, `env`, `config`, or `default`.
 
