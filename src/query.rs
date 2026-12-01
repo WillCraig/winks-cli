@@ -155,6 +155,7 @@ mod tests {
             short_url: format!("https://willc.pro/{slug}"),
             created_at: created.into(),
             click_count: clicks,
+            expires_at: None,
         }
     }
 

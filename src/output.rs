@@ -193,7 +193,7 @@ fn rows_table(rows: &[(String, String)]) -> String {
 }
 
 fn links_tsv(links: &[Link]) -> String {
-    let mut out = String::from("id\tslug\ttargetURL\tshortURL\tcreatedAt\tclickCount\n");
+    let mut out = String::from("id\tslug\ttargetURL\tshortURL\tcreatedAt\tclickCount\texpiresAt\n");
     for link in links {
         out.push_str(&tsv_cell(&link.id));
         out.push('\t');
@@ -206,6 +206,8 @@ fn links_tsv(links: &[Link]) -> String {
         out.push_str(&tsv_cell(&link.created_at));
         out.push('\t');
         out.push_str(&link.click_count.to_string());
+        out.push('\t');
+        out.push_str(&tsv_cell(&link.expires_at.clone().unwrap_or_default()));
         out.push('\n');
     }
     out
@@ -215,14 +217,24 @@ fn links_table(links: &[Link]) -> String {
     let mut table = Table::new();
     table.load_preset(comfy_table::presets::UTF8_HORIZONTAL_ONLY);
     table.set_content_arrangement(ContentArrangement::Dynamic);
-    table.set_header(["Slug", "Clicks", "Short URL", "Target", "Created", "ID"]);
+    table.set_header([
+        "Slug",
+        "Clicks",
+        "Short URL",
+        "Target",
+        "Created",
+        "Expires",
+        "ID",
+    ]);
     for link in links {
+        let expires = link.expires_at.clone().unwrap_or_default();
         table.add_row([
             link.slug.as_str(),
             &link.click_count.to_string(),
             link.short_url.as_str(),
             &truncate(&link.target_url, 64),
             link.created_at.as_str(),
+            expires.as_str(),
             link.id.as_str(),
         ]);
     }
@@ -236,6 +248,10 @@ fn link_rows(link: &Link) -> Vec<(String, String)> {
         ("targetURL".into(), link.target_url.clone()),
         ("clickCount".into(), link.click_count.to_string()),
         ("createdAt".into(), link.created_at.clone()),
+        (
+            "expiresAt".into(),
+            link.expires_at.clone().unwrap_or_default(),
+        ),
         ("id".into(), link.id.clone()),
     ]
 }
@@ -288,6 +304,8 @@ pub struct CreateView {
     pub existed: bool,
     pub link: Option<Link>,
     pub request: Option<RequestPreview>,
+    /// PATCH that sets `expiresAt` after create. Present on a dry run only.
+    pub deadline: Option<RequestPreview>,
 }
 
 impl View for CreateView {
@@ -300,6 +318,7 @@ impl View for CreateView {
             ("existed", Value::Bool(self.existed)),
             ("link", optional_link(self.link.as_ref())),
             ("request", optional_request(self.request.as_ref())),
+            ("deadline", optional_request(self.deadline.as_ref())),
         ])
     }
     fn plain(&self) -> String {
@@ -436,6 +455,11 @@ impl CreateView {
         }
         if let Some(request) = &self.request {
             rows.extend(request_rows(request));
+        }
+        if let Some(deadline) = &self.deadline {
+            rows.push(("deadline.method".into(), deadline.method.to_string()));
+            rows.push(("deadline.path".into(), deadline.path.clone()));
+            rows.push(("deadline.body".into(), deadline.body.to_string()));
         }
         rows
     }
@@ -1270,6 +1294,7 @@ mod tests {
             short_url: "https://willc.pro/docs".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
             click_count: 2,
+            expires_at: None,
         }
     }
 

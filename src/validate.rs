@@ -112,6 +112,54 @@ pub fn validate_target_url(raw: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Accept the timestamp `PATCH` stores in `expiresAt`.
+///
+/// Go's `time.RFC3339` is `2006-01-02T15:04:05Z07:00`: a `T`, whole seconds,
+/// and either `Z` or a numeric offset. Fractional seconds are `Invalid expiresAt.`
+pub fn validate_expires_at(raw: &str) -> Result<String, Error> {
+    if !is_go_rfc3339(raw) || chrono::DateTime::parse_from_rfc3339(raw).is_err() {
+        return Err(Error::validation("Invalid expiresAt."));
+    }
+    Ok(raw.to_string())
+}
+
+fn is_go_rfc3339(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let (head, offset_ok) = match bytes.len() {
+        20 => (&bytes[..19], bytes[19] == b'Z'),
+        25 => (
+            &bytes[..19],
+            (bytes[19] == b'+' || bytes[19] == b'-')
+                && bytes[22] == b':'
+                && is_digits(&bytes[20..22])
+                && is_digits(&bytes[23..25])
+                && two_digit(&bytes[20..22]) <= 23
+                && two_digit(&bytes[23..25]) <= 59,
+        ),
+        _ => return false,
+    };
+    offset_ok
+        && head[4] == b'-'
+        && head[7] == b'-'
+        && head[10] == b'T'
+        && head[13] == b':'
+        && head[16] == b':'
+        && is_digits(&head[0..4])
+        && is_digits(&head[5..7])
+        && is_digits(&head[8..10])
+        && is_digits(&head[11..13])
+        && is_digits(&head[14..16])
+        && is_digits(&head[17..19])
+}
+
+fn is_digits(bytes: &[u8]) -> bool {
+    bytes.iter().all(u8::is_ascii_digit)
+}
+
+fn two_digit(bytes: &[u8]) -> u8 {
+    (bytes[0] - b'0') * 10 + (bytes[1] - b'0')
+}
+
 pub fn normalize_token(raw: &str) -> Result<String, Error> {
     let token = raw.trim();
     if token.is_empty() {
@@ -244,6 +292,39 @@ mod tests {
                 .message,
             "Invalid targetURL: controlCharacters"
         );
+    }
+
+    #[test]
+    fn expires_at_matches_the_server_rfc3339_rule() {
+        for value in [
+            "2026-12-31T23:59:59Z",
+            "2026-12-31T23:59:59+00:00",
+            "2026-06-01T12:00:00-07:00",
+            "2024-02-29T00:00:00Z",
+            "2020-01-01T00:00:00Z",
+            "2026-12-31T23:59:59+23:59",
+        ] {
+            assert_eq!(validate_expires_at(value).unwrap(), value, "{value}");
+        }
+        for value in [
+            "",
+            "tomorrow",
+            "2026-12-31T23:59:59.5Z",
+            "2026-12-31T23:59:59.000Z",
+            "2026-12-31t23:59:59Z",
+            "2026-12-31T23:59:59z",
+            "2026-12-31 23:59:59Z",
+            "2026-12-31T23:59:59+0000",
+            "2026-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-12-31T24:00:00Z",
+            "2026-12-31T23:59:59+24:00",
+        ] {
+            let err = validate_expires_at(value).unwrap_err();
+            assert_eq!(err.message, "Invalid expiresAt.", "{value}");
+            assert_eq!(err.exit_code, 3, "{value}");
+            assert_eq!(err.status, None, "{value}");
+        }
     }
 
     #[test]

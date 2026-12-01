@@ -82,6 +82,11 @@ impl Error {
         self
     }
 
+    pub fn with_message(mut self, message: impl Into<String>) -> Self {
+        self.message = message.into();
+        self
+    }
+
     fn new(code: &'static str, exit_code: i32, message: impl Into<String>) -> Self {
         Self {
             code,

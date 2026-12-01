@@ -105,9 +105,8 @@ impl Client {
         )
     }
 
-    pub fn update(&self, id: &str, target: &str) -> Result<Link, Error> {
+    pub fn update(&self, id: &str, body: Value) -> Result<Link, Error> {
         let path = format!("/api/links/{id}");
-        let body = serde_json::json!({ "targetURL": target });
         self.json(reqwest::Method::PATCH, &path, Some(body), true, true)
     }
 
