@@ -73,11 +73,11 @@ The client does not follow redirects. A 301 or 302 is an error. Point `WINKS_URL
 ```sh
 winks create TARGET [--slug SLUG] [--idempotent]
 winks import FILE                 # list JSON or slug/targetURL TSV
-winks list [--slug SUBSTR] [--target SUBSTR] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
+winks list [--slug SUBSTR] [--target SUBSTR] [--min-clicks N] [--max-clicks N] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
 winks get LINK
 winks update LINK TARGET          # alias: edit
 winks delete LINK                 # requires --yes when it cannot prompt
-winks stats [LINK]                # alias: clicks
+winks stats [LINK] [--min-clicks N] [--max-clicks N] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
 winks qr LINK [-o FILE] [--terminal]
 winks open LINK                   # browser; counts a click
 winks resolve LINK                # HEAD the public short URL; does not count a click
@@ -92,8 +92,12 @@ winks status [--auth]             # --auth proves the token; plain status does n
 
 - `--slug` is a case-sensitive substring.
 - `--target` is a case-insensitive substring of `targetURL`.
+- `--min-clicks` and `--max-clicks` keep links whose `clickCount` is inside the inclusive range.
 - Default order is descending for `created` and `clicks`, ascending for `slug` and `target`.
-- `total` is the match count before `--limit`. `returned` is the number printed.
+- `total` is the match count after every filter, including the click thresholds, and before `--limit`. `returned` is the number printed.
+- `--min-clicks` greater than `--max-clicks` is exit 3 and makes no request.
+
+`stats` without a link downloads every link, then applies `--min-clicks`, `--max-clicks`, `--sort`, `--order`, and `--limit` in the client. `total_clicks` is the sum of `clickCount` after the click thresholds and before `--limit`. `matched` is that count. `returned` is the number printed. Omit `--sort` to keep the server's order (newest first). `--order` without `--sort` sorts by `created`. `stats LINK` is one link and ignores those flags. The same inverted click range is exit 3 and makes no request.
 
 `open` follows the short URL in a browser and counts a click. `get`, `stats`, `qr`, `copy`, and `resolve` do not.
 
@@ -140,7 +144,7 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | `list` | `total`, `returned`, `links` |
 | `update` | `dry_run`, `link`, optional `request`. On a dry run, `link` is the current row and `request` is the PATCH. |
 | `delete` | `dry_run`, `deleted`, `cancelled`, `link` |
-| `stats` | `total_clicks`, `returned`, `links` |
+| `stats` | `total_clicks`, `matched`, `returned`, `links` |
 | `qr` | Server SVG: `slug`, `bytes`, optional `link`, and either `path` or `svg`. `--terminal`: `rendering` is `terminal`, `qr` is the Unicode text, optional `link`. No `svg`. |
 | `open` | `dry_run`, `opened`, `link` |
 | `resolve` | `dry_run`, `link`, and on a real HEAD, `status` and `location` |

@@ -1832,6 +1832,140 @@ async fn import_stops_when_a_row_is_not_a_conflict() {
     assert!(posts.iter().all(|body| !body.contains("gamma")));
 }
 
+#[tokio::test]
+async fn list_and_stats_honor_click_thresholds() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "links": [
+                link("B", "beta", "https://example.com/b", "2026-01-03T00:00:00Z", 9),
+                link("A", "alpha", "https://example.com/a", "2026-01-01T00:00:00Z", 1),
+                link("C", "gamma", "https://other.test/a", "2026-01-02T00:00:00Z", 4),
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let listed = execute(authed(&server.uri()).args([
+        "--json",
+        "list",
+        "--min-clicks",
+        "4",
+        "--max-clicks",
+        "9",
+        "--sort",
+        "clicks",
+        "--order",
+        "desc",
+        "--limit",
+        "1",
+    ]));
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    let listed = json_value(&listed.stdout);
+    assert_eq!(listed["total"], 2);
+    assert_eq!(listed["returned"], 1);
+    assert_eq!(listed["links"][0]["slug"], "beta");
+
+    let exact = execute(authed(&server.uri()).args([
+        "--json",
+        "list",
+        "--min-clicks",
+        "4",
+        "--max-clicks",
+        "4",
+    ]));
+    assert_eq!(exact.code, 0, "{}", exact.stderr);
+    let exact = json_value(&exact.stdout);
+    assert_eq!(exact["total"], 1);
+    assert_eq!(exact["links"][0]["slug"], "gamma");
+
+    let capped = execute(authed(&server.uri()).args(["--json", "list", "--max-clicks", "4"]));
+    assert_eq!(capped.code, 0, "{}", capped.stderr);
+    let capped = json_value(&capped.stdout);
+    assert_eq!(capped["total"], 2);
+    assert_eq!(capped["links"][0]["slug"], "gamma");
+    assert_eq!(capped["links"][1]["slug"], "alpha");
+
+    let stats = execute(authed(&server.uri()).args([
+        "--json",
+        "stats",
+        "--min-clicks",
+        "4",
+        "--sort",
+        "clicks",
+        "--limit",
+        "1",
+    ]));
+    assert_eq!(stats.code, 0, "{}", stats.stderr);
+    let stats = json_value(&stats.stdout);
+    assert_eq!(stats["total_clicks"], 13);
+    assert_eq!(stats["matched"], 2);
+    assert_eq!(stats["returned"], 1);
+    assert_eq!(stats["links"][0]["slug"], "beta");
+
+    let ordered = execute(authed(&server.uri()).args(["--json", "stats", "--min-clicks", "4"]));
+    assert_eq!(ordered.code, 0, "{}", ordered.stderr);
+    let ordered = json_value(&ordered.stdout);
+    assert_eq!(ordered["links"][0]["slug"], "beta");
+    assert_eq!(ordered["links"][1]["slug"], "gamma");
+    assert_eq!(ordered["total_clicks"], 13);
+    assert_eq!(ordered["returned"], 2);
+
+    let asc = execute(authed(&server.uri()).args(["--json", "stats", "--order", "asc"]));
+    assert_eq!(asc.code, 0, "{}", asc.stderr);
+    let asc = json_value(&asc.stdout);
+    assert_eq!(asc["links"][0]["slug"], "alpha");
+    assert_eq!(asc["links"][1]["slug"], "gamma");
+    assert_eq!(asc["links"][2]["slug"], "beta");
+
+    let one = execute(authed(&server.uri()).args([
+        "--json",
+        "stats",
+        "alpha",
+        "--min-clicks",
+        "100",
+        "--limit",
+        "0",
+    ]));
+    assert_eq!(one.code, 0, "{}", one.stderr);
+    let one = json_value(&one.stdout);
+    assert_eq!(one["links"][0]["slug"], "alpha");
+    assert_eq!(one["total_clicks"], 1);
+    assert_eq!(one["matched"], 1);
+    assert_eq!(one["returned"], 1);
+}
+
+#[tokio::test]
+async fn inverted_click_range_makes_no_request() {
+    let server = MockServer::start().await;
+    let listed = execute(authed(&server.uri()).args([
+        "--json",
+        "list",
+        "--min-clicks",
+        "5",
+        "--max-clicks",
+        "1",
+    ]));
+    assert_eq!(listed.code, 3, "{}", listed.stderr);
+    assert_eq!(json_value(&listed.stderr)["code"], "validation");
+    assert!(listed.stdout.is_empty(), "{}", listed.stdout);
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let stats = execute(authed(&server.uri()).args([
+        "--json",
+        "clicks",
+        "beta",
+        "--min-clicks",
+        "9",
+        "--max-clicks",
+        "0",
+    ]));
+    assert_eq!(stats.code, 3, "{}", stats.stderr);
+    assert_eq!(json_value(&stats.stderr)["code"], "validation");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 fn modules_from_unicode(image: &str) -> Vec<Vec<bool>> {
     let lines: Vec<&str> = image.lines().filter(|line| !line.is_empty()).collect();
     let mut rows = Vec::new();

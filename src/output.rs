@@ -601,6 +601,8 @@ impl DeleteView {
 }
 
 pub struct StatsView {
+    pub total_clicks: i64,
+    pub matched: usize,
     pub links: Vec<Link>,
 }
 
@@ -609,12 +611,9 @@ impl View for StatsView {
         "stats"
     }
     fn json_body(&self) -> Value {
-        let total_clicks = self
-            .links
-            .iter()
-            .fold(0i64, |sum, link| sum.saturating_add(link.click_count));
         object([
-            ("total_clicks", Value::from(total_clicks)),
+            ("total_clicks", Value::from(self.total_clicks)),
+            ("matched", Value::from(self.matched)),
             ("returned", Value::from(self.links.len())),
             (
                 "links",
@@ -623,27 +622,29 @@ impl View for StatsView {
         ])
     }
     fn plain(&self) -> String {
-        let total_clicks = self
-            .links
-            .iter()
-            .fold(0i64, |sum, link| sum.saturating_add(link.click_count));
         format!(
-            "total_clicks={total_clicks}\nreturned={}\n{}",
+            "total_clicks={}\nmatched={}\nreturned={}\n{}",
+            self.total_clicks,
+            self.matched,
             self.links.len(),
             links_tsv(&self.links)
         )
     }
     fn table(&self) -> String {
-        let total_clicks = self
-            .links
-            .iter()
-            .fold(0i64, |sum, link| sum.saturating_add(link.click_count));
-        format!(
-            "{}\n{} clicks across {} links.",
-            links_table(&self.links),
-            total_clicks,
-            self.links.len()
-        )
+        let summary = if self.links.len() == self.matched {
+            format!(
+                "{} clicks across {} links.",
+                self.total_clicks, self.matched
+            )
+        } else {
+            format!(
+                "{} clicks across {} links, {} shown.",
+                self.total_clicks,
+                self.matched,
+                self.links.len()
+            )
+        };
+        format!("{}\n{summary}", links_table(&self.links))
     }
     fn quiet_line(&self) -> Option<String> {
         let urls: Vec<_> = self

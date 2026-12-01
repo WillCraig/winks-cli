@@ -10,7 +10,7 @@ use crate::error::{Error, EXIT_OK};
 use crate::keychain::{self, disabled_from_env};
 use crate::ops::{self, App};
 use crate::output::{self, OutputFormat, View};
-use crate::query::{ListQuery, SortKey, SortOrder};
+use crate::query::{ListQuery, SortKey, SortOrder, StatsQuery};
 use crate::token::{self, SecretStore};
 use crate::validate::normalize_token;
 use crate::SKILL_MD;
@@ -136,6 +136,10 @@ and the rest of the file still runs. Import does not delete.")]
     /// Permanently delete a link.
     Delete(LinkArgs),
     /// Show click counts for one link, or for every link.
+    ///
+    /// Without a link, `--min-clicks`, `--max-clicks`, `--sort`, `--order`, and
+    /// `--limit` apply in the client. `total_clicks` is the sum after the click
+    /// thresholds and before `--limit`. A link argument ignores those flags.
     #[command(visible_alias = "clicks")]
     Stats(StatsArgs),
     /// Download a link's SVG QR code, or print a Unicode QR with --terminal.
@@ -205,6 +209,12 @@ struct ListArgs {
     /// Case-insensitive destination substring.
     #[arg(long)]
     target: Option<String>,
+    /// Keep links whose clickCount is at least this value.
+    #[arg(long, allow_negative_numbers = true, value_name = "N")]
+    min_clicks: Option<i64>,
+    /// Keep links whose clickCount is at most this value.
+    #[arg(long, allow_negative_numbers = true, value_name = "N")]
+    max_clicks: Option<i64>,
     /// Sort key. `created` and `clicks` default to descending.
     #[arg(long, value_enum, default_value_t = SortKey::Created)]
     sort: SortKey,
@@ -234,6 +244,21 @@ struct UpdateArgs {
 struct StatsArgs {
     /// Link UUID or slug. Omit to summarize every link.
     link: Option<String>,
+    /// Keep links whose clickCount is at least this value.
+    #[arg(long, allow_negative_numbers = true, value_name = "N")]
+    min_clicks: Option<i64>,
+    /// Keep links whose clickCount is at most this value.
+    #[arg(long, allow_negative_numbers = true, value_name = "N")]
+    max_clicks: Option<i64>,
+    /// Sort key. Omit it to keep the server order.
+    #[arg(long, value_enum)]
+    sort: Option<SortKey>,
+    /// Sort direction. Without `--sort`, sorts by `created`.
+    #[arg(long, value_enum)]
+    order: Option<SortOrder>,
+    /// Maximum number of links to print after filtering.
+    #[arg(long)]
+    limit: Option<usize>,
 }
 
 #[derive(clap::Args)]
@@ -405,11 +430,14 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
             {
                 return Err(Error::validation("List filters must not be empty."));
             }
+            reject_inverted_clicks(args.min_clicks, args.max_clicks)?;
             ops::list(
                 &app,
                 ListQuery {
                     slug: args.slug.clone(),
                     target: args.target.clone(),
+                    min_clicks: args.min_clicks,
+                    max_clicks: args.max_clicks,
                     sort: args.sort,
                     order: args.order.unwrap_or_else(|| args.sort.default_order()),
                     limit: args.limit,
@@ -419,7 +447,20 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         Command::Get(args) => ops::get(&app, &args.link),
         Command::Update(args) => ops::update(&app, &args.link, &args.target),
         Command::Delete(args) => ops::delete(&app, &args.link),
-        Command::Stats(args) => ops::stats(&app, args.link.as_deref()),
+        Command::Stats(args) => {
+            reject_inverted_clicks(args.min_clicks, args.max_clicks)?;
+            ops::stats(
+                &app,
+                args.link.as_deref(),
+                StatsQuery {
+                    min_clicks: args.min_clicks,
+                    max_clicks: args.max_clicks,
+                    sort: args.sort,
+                    order: args.order,
+                    limit: args.limit,
+                },
+            )
+        }
         Command::Qr(args) => ops::qr(&app, &args.link, args.output_file.as_deref(), args.terminal),
         Command::Open(args) => ops::open(&app, &args.link),
         Command::Resolve(args) => ops::resolve_redirect(&app, &args.link),
@@ -436,6 +477,15 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         | Command::Config { .. }
         | Command::Skill
         | Command::Completions { .. } => unreachable!("handled before the network app was built"),
+    }
+}
+
+fn reject_inverted_clicks(min_clicks: Option<i64>, max_clicks: Option<i64>) -> Result<(), Error> {
+    match (min_clicks, max_clicks) {
+        (Some(min_clicks), Some(max_clicks)) if min_clicks > max_clicks => Err(Error::validation(
+            "`--min-clicks` is greater than `--max-clicks`.",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -643,6 +693,9 @@ mod tests {
         assert!(SKILL_MD.contains("OSC 52"));
         assert!(SKILL_MD.contains("`rendering` is `terminal`"));
         assert!(SKILL_MD.contains("`osc52`"));
+        assert!(SKILL_MD.contains("--min-clicks"));
+        assert!(SKILL_MD.contains("--max-clicks"));
+        assert!(SKILL_MD.contains("ignores those flags"));
     }
 
     #[test]
