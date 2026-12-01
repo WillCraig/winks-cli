@@ -6,15 +6,98 @@
 # Environment:
 #   WINKS_VERSION      Release tag to install, e.g. v0.1.0 (default: latest release)
 #   WINKS_INSTALL_DIR  Install directory (default: ~/.local/bin)
+#
+# After a successful install, bash, zsh, and fish completions are written under
+# $HOME when those directories can be created. PowerShell and Elvish one-liners
+# are printed and not installed.
 set -eu
 
 REPO="WillCraig/winks-cli"
-INSTALL_DIR="${WINKS_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${WINKS_VERSION:-}"
+if [ -n "${WINKS_INSTALL_DIR:-}" ]; then
+  INSTALL_DIR="$WINKS_INSTALL_DIR"
+elif [ -n "${HOME:-}" ]; then
+  INSTALL_DIR="$HOME/.local/bin"
+else
+  INSTALL_DIR=""
+fi
 
 say() { printf 'winks-install: %s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
+
+completion_data_home() {
+  if [ -n "${XDG_DATA_HOME:-}" ]; then
+    case "$XDG_DATA_HOME" in
+      "$HOME"|"$HOME"/*) printf '%s' "$XDG_DATA_HOME"; return ;;
+    esac
+  fi
+  printf '%s' "$HOME/.local/share"
+}
+
+completion_config_home() {
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    case "$XDG_CONFIG_HOME" in
+      "$HOME"|"$HOME"/*) printf '%s' "$XDG_CONFIG_HOME"; return ;;
+    esac
+  fi
+  printf '%s' "$HOME/.config"
+}
+
+write_completion() {
+  bin="$1"
+  shell="$2"
+  dir="$3"
+  name="$4"
+  case "$dir" in
+    "$HOME"|"$HOME"/*) ;;
+    *)
+      say "skipping ${shell} completions: ${dir} is outside HOME"
+      return 0
+      ;;
+  esac
+  if ! mkdir -p "$dir" 2>/dev/null; then
+    say "skipping ${shell} completions: could not create ${dir}"
+    return 0
+  fi
+  tmp="${dir}/.${name}.tmp-$$"
+  if ! "$bin" completions "$shell" > "$tmp"; then
+    rm -f "$tmp"
+    say "skipping ${shell} completions: could not generate the script"
+    return 0
+  fi
+  mv "$tmp" "${dir}/${name}"
+  say "installed ${shell} completions to ${dir}/${name}"
+}
+
+install_user_completions() {
+  bin="$1"
+  if [ -z "${HOME:-}" ]; then
+    say "skipping bash, zsh, and fish completions: HOME is unset"
+  else
+    data="$(completion_data_home)"
+    config="$(completion_config_home)"
+    write_completion "$bin" bash "${data}/bash-completion/completions" winks
+    write_completion "$bin" zsh "${data}/zsh/site-functions" _winks
+    write_completion "$bin" fish "${config}/fish/completions" winks.fish
+    if [ -f "${data}/zsh/site-functions/_winks" ]; then
+      say "add this to ~/.zshrc if that directory is not on fpath:"
+      say "  fpath=(${data}/zsh/site-functions \$fpath)"
+    fi
+  fi
+  say "powershell: winks completions powershell | Out-String | Invoke-Expression"
+  say "elvish: winks completions elvish >> ~/.config/elvish/rc.elv"
+}
+
+# Tests call the completion installer without downloading a release.
+if [ "${WINKS_INSTALL_TEST:-}" = "completions" ]; then
+  install_user_completions "${1:?winks binary}"
+  exit 0
+fi
+
+if [ -z "$INSTALL_DIR" ]; then
+  die "HOME is unset. Set HOME or WINKS_INSTALL_DIR."
+fi
 
 need uname
 need tar
@@ -89,3 +172,5 @@ case ":${PATH}:" in
   *) say "${INSTALL_DIR} is not on your PATH. Add this to your shell profile:"
      say "  export PATH=\"${INSTALL_DIR}:\$PATH\"" ;;
 esac
+
+install_user_completions "${INSTALL_DIR}/winks"

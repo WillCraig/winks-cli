@@ -923,6 +923,44 @@ impl View for HealthView {
     }
 }
 
+pub struct UpgradeView {
+    pub version: String,
+    pub path: String,
+    pub target: String,
+}
+
+impl View for UpgradeView {
+    fn command(&self) -> &'static str {
+        "upgrade"
+    }
+    fn json_body(&self) -> Value {
+        object([
+            ("version", Value::String(self.version.clone())),
+            ("path", Value::String(self.path.clone())),
+            ("target", Value::String(self.target.clone())),
+        ])
+    }
+    fn plain(&self) -> String {
+        rows_plain(&self.rows())
+    }
+    fn table(&self) -> String {
+        rows_table(&self.rows())
+    }
+    fn quiet_line(&self) -> Option<String> {
+        Some(self.path.clone())
+    }
+}
+
+impl UpgradeView {
+    fn rows(&self) -> Vec<(String, String)> {
+        vec![
+            ("version".into(), self.version.clone()),
+            ("path".into(), self.path.clone()),
+            ("target".into(), self.target.clone()),
+        ]
+    }
+}
+
 pub struct StatusView {
     pub url: String,
     pub url_source: &'static str,

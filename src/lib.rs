@@ -15,6 +15,7 @@ mod query;
 mod system;
 mod target_url;
 mod token;
+mod upgrade;
 mod validate;
 
 pub const SCHEMA_VERSION: u32 = 1;

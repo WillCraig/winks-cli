@@ -648,6 +648,10 @@ fn annotate_import_row(mut err: Error, index: usize) -> Error {
     err.with_details(serde_json::Value::Object(details))
 }
 
+pub fn upgrade(timeout: Duration) -> Result<Box<dyn View>, Error> {
+    crate::upgrade::upgrade(timeout)
+}
+
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
