@@ -176,13 +176,15 @@ The server change to ask for, when the download becomes painful, is fetch-by-slu
 
 ### Rename a slug without resetting its clicks
 
-`PATCH` updates `targetURL` only. The server preserves id, slug, `createdAt`, and `clickCount`. A rename today is delete plus create: the slug becomes free, the count goes back to 0, and the id changes. Slug editing is a stated v1 non-goal.
+`PATCH` can change `targetURL`, `paused`, and `expiresAt`. It preserves id, slug, `createdAt`, and `clickCount`. A rename today is delete plus create: the slug becomes free, the count goes back to 0, and the id changes. Slug editing is a stated v1 non-goal.
 
-When the server can change a slug in place and keep the count, the CLI command is `winks update LINK --slug NEW`. It uses the same local reserved-slug check as create. Until that PATCH exists, `update` continues to edit the destination only.
+When the server can change a slug in place and keep the count, the CLI command is `winks update LINK --slug NEW`. It uses the same local reserved-slug check as create. Until that PATCH exists, `update` does not rename the slug.
 
 ### A deadline on a link
 
-Expiration, disable, and scheduled redirects are server v1 non-goals. Temporary talk links and preview links are the reason to revisit that. The work starts on the server (a timestamp the redirect checks). The CLI flag would be `create --expires`, and `list` would show the field the server returns. The CLI does not schedule its own deletion to fake expiry.
+The server stores `expiresAt` on `PATCH /api/links/:id` (`null` clears it) and stops the redirect, without a click, once that time is no longer in the future. The slug and `clickCount` stay. `POST /api/links` still does not accept the field. Disable and scheduled redirects remain out of scope.
+
+The CLI flag is `create --expires` (POST, then PATCH) and `update --expires` / `update --clear-expires`. `list` prints the `expiresAt` the server returns. The CLI does not delete a link to fake expiry.
 
 ### Watch a total after you share a link
 

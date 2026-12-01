@@ -38,7 +38,7 @@ Concretely, for each command the CLI sends requests to one server origin (see [A
 | `GET /api/links` | Yes | `winks list`, `winks stats`, and looking a link up by slug |
 | `POST /api/links` | Yes | `winks create`, `winks import` |
 | `GET /api/links/:id` | Yes | Looking a link up by UUID |
-| `PATCH /api/links/:id` | Yes | `winks update` |
+| `PATCH /api/links/:id` | Yes | `winks update`, and the deadline set by `winks create --expires` |
 | `DELETE /api/links/:id` | Yes | `winks delete` |
 
 A few consequences of that split:
@@ -246,11 +246,11 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 
 | Command | What it does |
 | --- | --- |
-| `winks create TARGET [--slug SLUG] [--idempotent]` | Create a link. Omit `--slug` for a server-generated slug. |
+| `winks create TARGET [--slug SLUG] [--idempotent] [--expires TIMESTAMP]` | Create a link. `--expires` sets the server deadline after create. |
 | `winks import FILE` | Create each row from list JSON or a slug/targetURL TSV. |
 | `winks list [--slug SUBSTR] [--target SUBSTR] [--min-clicks N] [--max-clicks N] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | List links. Filter, sort, and limit run in the client. |
 | `winks get LINK` | Fetch one link by UUID or slug. |
-| `winks update LINK TARGET` | Change the destination. Alias: `edit`. |
+| `winks update LINK [TARGET] [--expires TIMESTAMP \| --clear-expires]` | Change the destination, the deadline, or both. Alias: `edit`. |
 | `winks delete LINK` | Delete a link. Requires `--yes` when it cannot prompt. |
 | `winks stats [LINK] [--min-clicks N] [--max-clicks N] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | Click counts. A link argument ignores the list filters. Alias: `clicks`. |
 | `winks qr LINK [-o FILE] [--terminal]` | SVG QR code of the short URL, or a Unicode QR with `--terminal`. |
@@ -275,6 +275,8 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 
 `--idempotent` requires `--slug`. Create compares the stored `targetURL` with the destination after the server's normalization (percent-encoding and IDNA for a non-ASCII host; scheme case and ASCII host spelling stay as stored). When those forms are equal, create returns the stored link with `existed: true` and does not POST. A different destination is exit 5 and includes `existing_target_url`, `requested_target_url`, `existing_id`, and `existing_short_url`. The existing link stays in place. Self-loop checks stay on the server.
 
+`--expires TIMESTAMP` sets `expiresAt`. The create endpoint does not store that field, so `winks create --expires` POSTs the link and then PATCHes `{ "expiresAt" }` with the id from the response. The printed link is the PATCH response. `winks update LINK --expires TIMESTAMP` sends only the deadline; add a destination to change both. `--clear-expires` sends `expiresAt: null`. The timestamp is RFC3339 with whole seconds and `Z` or a numeric offset. A bad value is exit 3, `Invalid expiresAt.`, and makes no request. When the stored time is no longer in the future, the redirect is a 404 and does not count a click. The slug and click count stay. The CLI does not delete a link to fake expiry. `list` prints `expiresAt`, including null when the server omits it.
+
 Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--non-interactive`, `-y`/`--yes`, `--dry-run`, `--retries N` (0–8, default 0), `--timeout SECS` (1–300, default 20), `--url`, `--token-stdin`.
 
 `get`, `stats`, `qr`, `copy`, and `resolve` do not count a click. `open` does. `resolve` loads the link, then sends `HEAD` to `link.shortURL` with no bearer token and without following redirects. It prints the HTTP status and `Location`. `--dry-run` returns the link and performs no HEAD. A missing `Location`, or any status other than 302, is exit 8 and puts `status`, `location`, and `link` in `details`. Public QR and health requests do not send the token. `qr UUID` looks up the link first and needs the token. `qr LINK --terminal` prints a Unicode QR of `link.shortURL` (medium error correction, four-module border) and does not download the server SVG, so it needs the token too. `copy` tries the desktop clipboard and, when stdout is a terminal, also emits an OSC 52 sequence. A missing desktop tool with stdout redirected stays exit 9. Redirects are not followed, so `--url` must be the final `https` origin.
@@ -286,14 +288,14 @@ Retries apply to idempotent GETs (`health`, `list`, `get`, `stats`, `qr`, the re
 `schema_version` is `1`. Success is one JSON object on stdout. Failure writes nothing to stdout and one JSON object to stderr when the format is JSON or quiet (the default when stdout is not a terminal). Table and plain errors look like `error[not_found]: ...`.
 
 ```json
-{"ok":true,"schema_version":1,"command":"get","link":{"id":"...","slug":"docs","targetURL":"https://example.com/docs","shortURL":"https://willc.pro/docs","createdAt":"2026-01-01T00:00:00Z","clickCount":0}}
+{"ok":true,"schema_version":1,"command":"get","link":{"id":"...","slug":"docs","targetURL":"https://example.com/docs","shortURL":"https://willc.pro/docs","createdAt":"2026-01-01T00:00:00Z","clickCount":0,"expiresAt":null}}
 ```
 
 ```json
 {"ok":false,"schema_version":1,"code":"not_found","message":"Not Found","exit_code":4,"status":404,"reason":"Not Found"}
 ```
 
-`status`, `reason`, and `details` are present when the CLI has them. Link fields use the server names `targetURL`, `shortURL`, `createdAt`, and `clickCount`. Use `link.shortURL` from the response. The public host can differ from the API origin.
+`status`, `reason`, and `details` are present when the CLI has them. Link fields use the server names `targetURL`, `shortURL`, `createdAt`, `clickCount`, and `expiresAt`. Use `link.shortURL` from the response. The public host can differ from the API origin. `expiresAt` is null when the link has no deadline.
 
 | Exit | `code` | Meaning |
 | --- | --- | --- |

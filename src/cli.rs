@@ -19,6 +19,7 @@ const EXAMPLES: &str = "\
 Examples:
   winks auth login
   winks create https://example.com/docs --slug docs
+  winks create https://example.com/talk --slug talk --expires 2026-12-31T23:59:59Z
   winks import links.json
   winks --json list --sort clicks --limit 10
   winks update docs https://example.com/handbook
@@ -110,7 +111,12 @@ Examples:
 --idempotent requires --slug. It returns the existing link when the stored
 targetURL and this destination match after the server's normalization
 (percent-encoding and IDNA). A different destination is a conflict and
-includes both URLs. Self-loop checks stay on the server.")]
+includes both URLs. Self-loop checks stay on the server.
+
+--expires is a deadline. POST /api/links does not store expiresAt, so the
+CLI creates the link and then PATCHes that field. It does not delete the
+link to fake expiry. A timestamp the server no longer considers future
+makes the redirect 404 and leaves the slug and click count in place.")]
     Create(CreateArgs),
     /// Create links from list JSON or a slug/targetURL TSV.
     #[command(after_help = "\
@@ -130,8 +136,20 @@ and the rest of the file still runs. Import does not delete.")]
     List(ListArgs),
     /// Fetch one link by UUID or slug.
     Get(LinkArgs),
-    /// Change a link's destination URL.
-    #[command(visible_alias = "edit")]
+    /// Change a link's destination, deadline, or both.
+    #[command(
+        visible_alias = "edit",
+        after_help = "\
+Examples:
+  winks update docs https://example.com/handbook
+  winks update docs --expires 2026-12-31T23:59:59Z
+  winks update docs https://example.com/handbook --expires 2026-12-31T23:59:59Z
+  winks update docs --clear-expires
+
+`--expires` uses the server's RFC3339 form (`2006-01-02T15:04:05Z07:00`).
+`--clear-expires` sends expiresAt null. The slug and click count stay.
+Pass a destination, `--expires`, or `--clear-expires`."
+    )]
     Update(UpdateArgs),
     /// Permanently delete a link.
     Delete(LinkArgs),
@@ -205,6 +223,9 @@ struct CreateArgs {
     /// Return the existing link when the slug and destination already match.
     #[arg(long)]
     idempotent: bool,
+    /// Deadline. Stored with PATCH expiresAt after the link is created.
+    #[arg(long, value_name = "TIMESTAMP")]
+    expires: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -242,8 +263,14 @@ struct LinkArgs {
 struct UpdateArgs {
     /// Link UUID or slug.
     link: String,
-    /// New destination URL.
-    target: String,
+    /// New destination URL. Omit it to change only the deadline.
+    target: Option<String>,
+    /// Deadline. RFC3339 with `Z` or a numeric offset, and no fractional seconds.
+    #[arg(long, value_name = "TIMESTAMP", conflicts_with = "clear_expires")]
+    expires: Option<String>,
+    /// Remove the deadline. The slug and click count stay.
+    #[arg(long)]
+    clear_expires: bool,
 }
 
 #[derive(clap::Args)]
@@ -429,9 +456,13 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
     };
 
     match &cli.command {
-        Command::Create(args) => {
-            ops::create(&app, &args.target, args.slug.as_deref(), args.idempotent)
-        }
+        Command::Create(args) => ops::create(
+            &app,
+            &args.target,
+            args.slug.as_deref(),
+            args.idempotent,
+            args.expires.as_deref(),
+        ),
         Command::Import { file } => ops::import_file(&app, file),
         Command::List(args) => {
             if args.slug.as_deref().is_some_and(str::is_empty)
@@ -454,7 +485,13 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
             )
         }
         Command::Get(args) => ops::get(&app, &args.link),
-        Command::Update(args) => ops::update(&app, &args.link, &args.target),
+        Command::Update(args) => ops::update(
+            &app,
+            &args.link,
+            args.target.as_deref(),
+            args.expires.as_deref(),
+            args.clear_expires,
+        ),
         Command::Delete(args) => ops::delete(&app, &args.link),
         Command::Stats(args) => {
             reject_inverted_clicks(args.min_clicks, args.max_clicks)?;
@@ -710,6 +747,11 @@ mod tests {
         assert!(SKILL_MD.contains("winks upgrade"));
         assert!(SKILL_MD.contains("brew upgrade winks"));
         assert!(SKILL_MD.contains("does not read or change the keychain"));
+        assert!(SKILL_MD.contains("--expires"));
+        assert!(SKILL_MD.contains("--clear-expires"));
+        assert!(SKILL_MD.contains("expiresAt"));
+        assert!(SKILL_MD.contains("POST /api/links"));
+        assert!(SKILL_MD.contains("does not delete the link"));
     }
 
     #[test]

@@ -19,7 +19,9 @@ use crate::qr_render;
 use crate::query::{apply_list_query, apply_stats_query, ListQuery, StatsQuery};
 use crate::system;
 use crate::target_url::equivalent_target_urls;
-use crate::validate::{classify_link_ref, validate_slug, validate_target_url, LinkRef};
+use crate::validate::{
+    classify_link_ref, validate_expires_at, validate_slug, validate_target_url, LinkRef,
+};
 
 pub struct App {
     pub base_url: String,
@@ -44,18 +46,20 @@ pub fn create(
     target: &str,
     slug: Option<&str>,
     idempotent: bool,
+    expires: Option<&str>,
 ) -> Result<Box<dyn View>, Error> {
     validate_target_url(target)?;
     if let Some(slug) = slug {
         validate_slug(slug)?;
     }
+    let expires = expires.map(validate_expires_at).transpose()?;
     if idempotent && slug.is_none() {
         return Err(Error::usage("`--idempotent` requires `--slug`."));
     }
     if let Some(slug) = slug {
         if idempotent {
             if let Some(existing) = find_slug(app, slug)? {
-                return same_destination(existing, target, app.dry_run);
+                return same_destination(app, existing, target, expires.as_deref());
             }
         }
     }
@@ -66,21 +70,26 @@ pub fn create(
             existed: false,
             link: None,
             request: Some(request),
+            deadline: expires.as_deref().map(unknown_deadline),
         }));
     }
     match authed(app)?.create(target, slug) {
-        Ok(link) => Ok(Box::new(CreateView {
-            dry_run: false,
-            existed: false,
-            link: Some(link),
-            request: None,
-        })),
+        Ok(link) => {
+            let link = save_deadline(app, link, expires.as_deref(), true)?;
+            Ok(Box::new(CreateView {
+                dry_run: false,
+                existed: false,
+                link: Some(link),
+                request: None,
+                deadline: None,
+            }))
+        }
         Err(err) if idempotent && err.code == "conflict" => {
             let Some(slug) = slug else {
                 return Err(err);
             };
             match find_slug(app, slug)? {
-                Some(existing) => same_destination(existing, target, false),
+                Some(existing) => same_destination(app, existing, target, expires.as_deref()),
                 None => Err(err),
             }
         }
@@ -104,13 +113,27 @@ pub fn get(app: &App, name: &str) -> Result<Box<dyn View>, Error> {
     }))
 }
 
-pub fn update(app: &App, name: &str, target: &str) -> Result<Box<dyn View>, Error> {
-    validate_target_url(target)?;
+pub fn update(
+    app: &App,
+    name: &str,
+    target: Option<&str>,
+    expires: Option<&str>,
+    clear_expires: bool,
+) -> Result<Box<dyn View>, Error> {
+    if target.is_none() && expires.is_none() && !clear_expires {
+        return Err(Error::usage(
+            "Pass a destination, `--expires`, or `--clear-expires`.",
+        ));
+    }
+    if let Some(target) = target {
+        validate_target_url(target)?;
+    }
+    let expires = expires.map(validate_expires_at).transpose()?;
     let current = resolve(app, name)?;
     let request = RequestPreview {
         method: "PATCH",
         path: format!("/api/links/{}", current.id),
-        body: json!({ "targetURL": target }),
+        body: patch_body(target, expires.as_deref(), clear_expires),
     };
     if app.dry_run {
         return Ok(Box::new(UpdateView {
@@ -119,7 +142,7 @@ pub fn update(app: &App, name: &str, target: &str) -> Result<Box<dyn View>, Erro
             request: Some(request),
         }));
     }
-    let link = authed(app)?.update(&current.id, target)?;
+    let link = authed(app)?.update(&current.id, request.body.clone())?;
     Ok(Box::new(UpdateView {
         dry_run: false,
         link,
@@ -454,16 +477,96 @@ pub fn load_runtime_url(
     Ok((resolved, file_url))
 }
 
-fn same_destination(existing: Link, target: &str, dry_run: bool) -> Result<Box<dyn View>, Error> {
+fn same_destination(
+    app: &App,
+    existing: Link,
+    target: &str,
+    expires: Option<&str>,
+) -> Result<Box<dyn View>, Error> {
     if !equivalent_target_urls(&existing.target_url, target) {
         return Err(destination_mismatch(&existing, target));
     }
+    let deadline = expires.map(|expires| deadline_request(&existing.id, expires));
+    if app.dry_run {
+        return Ok(Box::new(CreateView {
+            dry_run: true,
+            existed: true,
+            link: Some(existing),
+            request: None,
+            deadline,
+        }));
+    }
+    let link = save_deadline(app, existing, expires, false)?;
     Ok(Box::new(CreateView {
-        dry_run,
+        dry_run: false,
         existed: true,
-        link: Some(existing),
+        link: Some(link),
         request: None,
+        deadline: None,
     }))
+}
+
+fn save_deadline(
+    app: &App,
+    link: Link,
+    expires: Option<&str>,
+    created: bool,
+) -> Result<Link, Error> {
+    let Some(expires) = expires else {
+        return Ok(link);
+    };
+    match authed(app)?.update(&link.id, json!({ "expiresAt": expires })) {
+        Ok(updated) => Ok(updated),
+        Err(err) => Err(deadline_not_saved(err, &link, expires, created)),
+    }
+}
+
+fn deadline_not_saved(err: Error, link: &Link, expires: &str, created: bool) -> Error {
+    let message = if created {
+        format!(
+            "Created '{}' but the deadline was not saved: {}. The link was not deleted. Retry with `winks update {} --expires {expires}`.",
+            link.slug, err.message, link.slug
+        )
+    } else {
+        format!(
+            "Could not set the deadline on '{}': {}.",
+            link.slug, err.message
+        )
+    };
+    let link_value = serde_json::to_value(link).unwrap_or(serde_json::Value::Null);
+    err.with_message(message).with_details(json!({
+        "link": link_value,
+        "expiresAt": expires,
+    }))
+}
+
+fn deadline_request(id: &str, expires: &str) -> RequestPreview {
+    RequestPreview {
+        method: "PATCH",
+        path: format!("/api/links/{id}"),
+        body: json!({ "expiresAt": expires }),
+    }
+}
+
+fn unknown_deadline(expires: &str) -> RequestPreview {
+    deadline_request("{id}", expires)
+}
+
+fn patch_body(
+    target: Option<&str>,
+    expires: Option<&str>,
+    clear_expires: bool,
+) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    if let Some(target) = target {
+        body.insert("targetURL".into(), json!(target));
+    }
+    if let Some(expires) = expires {
+        body.insert("expiresAt".into(), json!(expires));
+    } else if clear_expires {
+        body.insert("expiresAt".into(), serde_json::Value::Null);
+    }
+    serde_json::Value::Object(body)
 }
 
 fn destination_mismatch(existing: &Link, requested: &str) -> Error {
@@ -595,7 +698,13 @@ fn validate_import_source(index: usize, source: &ImportSource) -> Result<(), Err
 
 fn import_one(app: &App, index: usize, source: &ImportSource) -> Result<ImportRowView, Error> {
     let idempotent = source.slug.is_some();
-    match create(app, &source.target_url, source.slug.as_deref(), idempotent) {
+    match create(
+        app,
+        &source.target_url,
+        source.slug.as_deref(),
+        idempotent,
+        None,
+    ) {
         Ok(view) => Ok(row_from_create(index, source, view.as_ref())),
         Err(err) if err.code == "conflict" => Ok(ImportRowView {
             index,

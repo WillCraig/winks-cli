@@ -1966,6 +1966,448 @@ async fn inverted_click_range_makes_no_request() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
+fn request_json(request: &wiremock::Request) -> Value {
+    serde_json::from_slice(&request.body).unwrap_or(Value::Null)
+}
+
+fn count_method(requests: &[wiremock::Request], method_name: &str) -> usize {
+    requests
+        .iter()
+        .filter(|request| request.method.as_str() == method_name)
+        .count()
+}
+
+#[tokio::test]
+async fn expires_at_is_validated_locally_and_create_then_patches_it() {
+    let offline = "http://127.0.0.1:1";
+    for bad in [
+        "tomorrow",
+        "2026-12-31T23:59:59.5Z",
+        "2026-12-31t23:59:59Z",
+        "2026-02-29T00:00:00Z",
+        "",
+    ] {
+        let rejected = execute(authed(offline).args([
+            "--json",
+            "create",
+            "https://example.com/docs",
+            "--slug",
+            "docs",
+            "--expires",
+            bad,
+        ]));
+        assert_eq!(rejected.code, 3, "{bad}: {}", rejected.stderr);
+        assert_eq!(
+            json_value(&rejected.stderr)["message"],
+            "Invalid expiresAt.",
+            "{bad}"
+        );
+        assert!(json_value(&rejected.stderr)["status"].is_null(), "{bad}");
+        assert!(rejected.stdout.is_empty(), "{bad}: {}", rejected.stdout);
+    }
+
+    let dry = execute(authed(offline).args([
+        "--dry-run",
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--expires",
+        "2026-12-31T23:59:59Z",
+    ]));
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let dry = json_value(&dry.stdout);
+    assert_eq!(dry["dry_run"], true);
+    assert!(dry["link"].is_null());
+    assert_eq!(dry["request"]["method"], "POST");
+    assert_eq!(dry["request"]["path"], "/api/links");
+    assert_eq!(
+        dry["request"]["body"],
+        json!({"targetURL": "https://example.com/docs", "slug": "docs"})
+    );
+    assert!(dry["request"]["body"].get("expiresAt").is_none());
+    assert_eq!(dry["deadline"]["method"], "PATCH");
+    assert_eq!(dry["deadline"]["path"], "/api/links/{id}");
+    assert_eq!(
+        dry["deadline"]["body"],
+        json!({"expiresAt": "2026-12-31T23:59:59Z"})
+    );
+
+    let server = MockServer::start().await;
+    let created = docs();
+    let saved = {
+        let mut link = docs();
+        link["expiresAt"] = json!("2026-12-31T23:59:59Z");
+        link["clickCount"] = json!(4);
+        link
+    };
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/docs",
+            "slug": "docs"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(created))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/links/550E8400-E29B-41D4-A716-446655440000"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .and(body_json(json!({"expiresAt": "2026-12-31T23:59:59+00:00"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(saved.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let run = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--expires",
+        "2026-12-31T23:59:59+00:00",
+    ]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = json_value(&run.stdout);
+    assert_eq!(run["existed"], false);
+    assert!(run.get("deadline").is_none());
+    assert!(run.get("request").is_none());
+    assert_eq!(run["link"]["expiresAt"], "2026-12-31T23:59:59Z");
+    assert_eq!(run["link"]["clickCount"], 4);
+    assert_eq!(run["link"]["targetURL"], "https://example.com/docs");
+
+    let failed = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(docs()))
+        .expect(1)
+        .mount(&failed)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/links/550E8400-E29B-41D4-A716-446655440000"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({
+            "error": true,
+            "reason": "Something went wrong."
+        })))
+        .expect(1)
+        .mount(&failed)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&failed)
+        .await;
+    let broken = execute(authed(&failed.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--expires",
+        "2026-12-31T23:59:59Z",
+    ]));
+    assert_eq!(broken.code, 8, "{}", broken.stderr);
+    assert!(broken.stdout.is_empty(), "{}", broken.stdout);
+    let broken = json_value(&broken.stderr);
+    assert_eq!(broken["status"], 500);
+    assert_eq!(broken["reason"], "Something went wrong.");
+    assert_eq!(
+        broken["details"]["link"]["id"],
+        "550E8400-E29B-41D4-A716-446655440000"
+    );
+    assert_eq!(broken["details"]["expiresAt"], "2026-12-31T23:59:59Z");
+    assert!(broken["message"]
+        .as_str()
+        .unwrap()
+        .contains("was not deleted"));
+    let requests = failed.received_requests().await.unwrap();
+    assert_eq!(count_method(&requests, "POST"), 1);
+    assert_eq!(count_method(&requests, "PATCH"), 1);
+    assert_eq!(count_method(&requests, "DELETE"), 0);
+
+    let retry = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(docs()))
+        .expect(1)
+        .mount(&retry)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/links/550E8400-E29B-41D4-A716-446655440000"))
+        .and(body_json(json!({"expiresAt": "2026-12-31T23:59:59Z"})))
+        .respond_with(StatusThenSuccess {
+            hits: AtomicUsize::new(0),
+            first_status: 502,
+            success: saved,
+        })
+        .mount(&retry)
+        .await;
+    let retried = execute(authed(&retry.uri()).args([
+        "--retries",
+        "1",
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--expires",
+        "2026-12-31T23:59:59Z",
+    ]));
+    assert_eq!(retried.code, 0, "{}", retried.stderr);
+    assert_eq!(
+        json_value(&retried.stdout)["link"]["expiresAt"],
+        "2026-12-31T23:59:59Z"
+    );
+    let requests = retry.received_requests().await.unwrap();
+    assert_eq!(count_method(&requests, "POST"), 1);
+    assert_eq!(count_method(&requests, "PATCH"), 2);
+}
+
+#[tokio::test]
+async fn idempotent_create_patches_expires_at_only_when_the_destination_matches() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+    let dry = execute(authed(&server.uri()).args([
+        "--dry-run",
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--idempotent",
+        "--expires",
+        "2026-06-01T12:00:00-07:00",
+    ]));
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let dry = json_value(&dry.stdout);
+    assert_eq!(dry["existed"], true);
+    assert_eq!(dry["link"]["id"], "550E8400-E29B-41D4-A716-446655440000");
+    assert!(dry.get("request").is_none());
+    assert_eq!(
+        dry["deadline"]["path"],
+        "/api/links/550E8400-E29B-41D4-A716-446655440000"
+    );
+    assert_eq!(
+        dry["deadline"]["body"],
+        json!({"expiresAt": "2026-06-01T12:00:00-07:00"})
+    );
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+
+    let mut saved = docs();
+    saved["expiresAt"] = json!("2026-06-01T19:00:00Z");
+    Mock::given(method("PATCH"))
+        .and(path("/api/links/550E8400-E29B-41D4-A716-446655440000"))
+        .and(body_json(json!({"expiresAt": "2026-06-01T12:00:00-07:00"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(saved))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let run = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--idempotent",
+        "--expires",
+        "2026-06-01T12:00:00-07:00",
+    ]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = json_value(&run.stdout);
+    assert_eq!(run["existed"], true);
+    assert_eq!(run["link"]["expiresAt"], "2026-06-01T19:00:00Z");
+    assert_eq!(run["link"]["clickCount"], 0);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(count_method(&requests, "POST"), 0);
+    assert_eq!(count_method(&requests, "PATCH"), 1);
+
+    let mismatch = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/other",
+        "--slug",
+        "docs",
+        "--idempotent",
+        "--expires",
+        "2026-06-01T12:00:00Z",
+    ]));
+    assert_eq!(mismatch.code, 5, "{}", mismatch.stderr);
+    assert_eq!(
+        json_value(&mismatch.stderr)["details"]["existing_target_url"],
+        "https://example.com/docs"
+    );
+    assert_eq!(
+        count_method(&server.received_requests().await.unwrap(), "PATCH"),
+        1,
+        "a destination conflict must not change the deadline"
+    );
+}
+
+#[tokio::test]
+async fn list_shows_the_expires_at_field_the_server_returns() {
+    let server = MockServer::start().await;
+    let mut dated = link(
+        "A",
+        "alpha",
+        "https://example.com/a",
+        "2026-01-01T00:00:00Z",
+        1,
+    );
+    dated["expiresAt"] = json!("2026-06-01T00:00:00Z");
+    let open = link(
+        "B",
+        "beta",
+        "https://example.com/b",
+        "2026-01-03T00:00:00Z",
+        2,
+    );
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "links": [open, dated]
+        })))
+        .mount(&server)
+        .await;
+    let listed = execute(authed(&server.uri()).args(["--json", "list", "--sort", "slug"]));
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    let listed = json_value(&listed.stdout);
+    assert_eq!(listed["links"][0]["slug"], "alpha");
+    assert_eq!(listed["links"][0]["expiresAt"], "2026-06-01T00:00:00Z");
+    assert!(listed["links"][1]["expiresAt"].is_null());
+
+    let plain =
+        execute(authed(&server.uri()).args(["--output", "plain", "list", "--sort", "slug"]));
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert!(plain
+        .stdout
+        .contains("id\tslug\ttargetURL\tshortURL\tcreatedAt\tclickCount\texpiresAt\n"));
+    assert!(plain.stdout.contains("2026-06-01T00:00:00Z"));
+
+    let table =
+        execute(authed(&server.uri()).args(["--output", "table", "list", "--sort", "slug"]));
+    assert_eq!(table.code, 0, "{}", table.stderr);
+    assert!(table.stdout.contains("Expires"));
+    assert!(table.stdout.contains("2026-06-01T00:00:00Z"));
+}
+
+#[tokio::test]
+async fn update_sets_or_clears_expires_at_without_rewriting_the_destination() {
+    let server = MockServer::start().await;
+    mount_link_lookup(&server).await;
+    let mut saved = docs();
+    saved["expiresAt"] = json!("2026-12-31T23:59:59Z");
+    saved["clickCount"] = json!(7);
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({"expiresAt": "2026-12-31T23:59:59Z"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(saved))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let set = execute(authed(&server.uri()).args([
+        "--json",
+        "update",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "--expires",
+        "2026-12-31T23:59:59Z",
+    ]));
+    assert_eq!(set.code, 0, "{}", set.stderr);
+    let set = json_value(&set.stdout);
+    assert_eq!(set["link"]["expiresAt"], "2026-12-31T23:59:59Z");
+    assert_eq!(set["link"]["targetURL"], "https://example.com/docs");
+    assert_eq!(set["link"]["clickCount"], 7);
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|request| {
+        request.method.as_str() != "PATCH" || request_json(request).get("targetURL").is_none()
+    }));
+
+    let dry_server = MockServer::start().await;
+    mount_link_lookup(&dry_server).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&dry_server)
+        .await;
+    let dry = execute(authed(&dry_server.uri()).args([
+        "--dry-run",
+        "--json",
+        "edit",
+        LINK_ID,
+        "https://example.com/new",
+        "--expires",
+        "2026-01-02T03:04:05Z",
+    ]));
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let dry = json_value(&dry.stdout);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["link"]["targetURL"], "https://example.com/docs");
+    assert_eq!(
+        dry["request"]["body"],
+        json!({
+            "targetURL": "https://example.com/new",
+            "expiresAt": "2026-01-02T03:04:05Z"
+        })
+    );
+    assert_eq!(
+        count_method(&dry_server.received_requests().await.unwrap(), "PATCH"),
+        0
+    );
+
+    let cleared_server = MockServer::start().await;
+    mount_link_lookup(&cleared_server).await;
+    let mut cleared = docs();
+    cleared["targetURL"] = json!("https://example.com/new");
+    cleared["expiresAt"] = Value::Null;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/new",
+            "expiresAt": null
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(cleared))
+        .expect(1)
+        .mount(&cleared_server)
+        .await;
+    let clear = execute(authed(&cleared_server.uri()).args([
+        "--json",
+        "update",
+        LINK_ID,
+        "https://example.com/new",
+        "--clear-expires",
+    ]));
+    assert_eq!(clear.code, 0, "{}", clear.stderr);
+    assert!(json_value(&clear.stdout)["link"]["expiresAt"].is_null());
+
+    let usage = execute(authed(&server.uri()).args(["--json", "update", LINK_ID]));
+    assert_eq!(usage.code, 2, "{}", usage.stderr);
+    assert_eq!(json_value(&usage.stderr)["code"], "usage");
+
+    let bad = execute(authed(&server.uri()).args([
+        "--json",
+        "update",
+        LINK_ID,
+        "--expires",
+        "2026-12-31T23:59:59.000Z",
+    ]));
+    assert_eq!(bad.code, 3, "{}", bad.stderr);
+    assert_eq!(json_value(&bad.stderr)["message"], "Invalid expiresAt.");
+    assert_eq!(
+        count_method(&server.received_requests().await.unwrap(), "PATCH"),
+        1,
+        "a bad deadline does not send another PATCH"
+    );
+}
+
 fn modules_from_unicode(image: &str) -> Vec<Vec<bool>> {
     let lines: Vec<&str> = image.lines().filter(|line| !line.is_empty()).collect();
     let mut rows = Vec::new();
