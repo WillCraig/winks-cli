@@ -4,45 +4,50 @@
 
 The product is a single-operator shortener at `https://willc.pro`, plus a local server when Will is developing. People, shell scripts, and agents share one command surface: stable JSON, a machine-readable error code, and a documented exit status. The admin token is a secret the CLI stores and sends, and never prints.
 
-Shipped is what this tree and the published v0.1.0 release actually do. Next is work that fits the current API and would make that daily loop trustworthy. Later needs a server change or a new install target. There are no dates. Order inside a section is priority.
+Shipped is what this tree actually does. Next is work that fits the current API and would make that daily loop trustworthy, ranked by what breaks first. Later needs a server change or a new install target. There are no dates.
 
 The server contract this plan uses is the API table and explicit v1 non-goals in winks-LTS `FEATURES.md`, plus the live checks in `internal/winks/validation.go`. A standalone OpenAPI document is still [winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3).
 
 ## Shipped
 
-Package version `0.1.0` (`Cargo.toml`). `schema_version` is `1`. Git tag `v0.1.0` (`c2b50ab`, published 2026-10-16) is the only GitHub Release. The three commits on `main` after that tag change CI, the Homebrew formula renderer, and the README. They do not change command behavior, so a binary from that release matches the commands below.
+Package version `0.1.0` (`Cargo.toml`). `schema_version` is `1`. Fourteen commits sit on `main` after the `v0.1.0` tag (`c2b50ab`, published 2026-10-16, the only GitHub Release): ten add commands or change behavior, three are CI, docs, and formula changes, and one is the roadmap itself. The published binary predates all of it, which is why cutting the next tag is the first item under Next.
 
 ### Link commands
 
 | Command | Behavior |
 | --- | --- |
-| `create TARGET [--slug SLUG] [--idempotent]` | `POST /api/links`. Omit `--slug` and the server generates a slug. `--idempotent` requires `--slug`. |
+| `create TARGET [--slug SLUG] [--idempotent] [--expires TIMESTAMP]` | `POST /api/links`, then `PATCH` for the deadline. `--idempotent` requires `--slug`. |
+| `import FILE` | Each row of list JSON or a `slug`/`targetURL` TSV through the create path. Exits 5 when any row conflicted. |
 | `list` | `GET /api/links`, then filter, sort, and limit in the client. |
 | `get LINK` | One link by hyphenated UUID (`GET /api/links/:id`) or by exact slug (full list, then scan). |
-| `update LINK TARGET` | `PATCH /api/links/:id` with `targetURL` only. Alias `edit`. |
+| `update LINK [TARGET] [--expires TS \| --clear-expires]` | `PATCH /api/links/:id`. Alias `edit`. |
 | `delete LINK` | `DELETE /api/links/:id`. Prompts on a terminal; otherwise requires `--yes`. |
-| `stats [LINK]` | Click totals for one link or for every link. Alias `clicks`. |
-| `qr LINK [-o FILE]` | SVG from public `GET /qr/:slug`. |
+| `stats [LINK]` | Click totals for one link or for every link, with the same click window as `list`. Alias `clicks`. |
+| `qr LINK [-o FILE] [--terminal]` | SVG from public `GET /qr/:slug`, or a Unicode QR of `shortURL` with `--terminal`. |
+| `resolve LINK` | `HEAD` the public `shortURL` without a token and without following it, so no click is counted. |
 | `open LINK` | Opens `link.shortURL` in a browser. The server counts a click. |
-| `copy LINK` | Copies `link.shortURL` to the clipboard. |
+| `copy LINK` | Clipboard copy, plus OSC 52 when stdout is a terminal. |
 | `health` | Public `GET /health`. Process liveness only. |
-| `status` | Resolved URL, token source, and `GET /health`. |
+| `status [--auth]` | Resolved URL, token source, and `GET /health`. `--auth` also presents the token. |
 | `auth login\|logout\|status` | OS keychain item. Login does not call the server. |
 | `config show\|path\|set\|unset` | One key, `url`. |
 | `skill` | Prints `skills/winks/SKILL.md` for this package version. |
-| `completions` | Shell script from `clap_complete` 4.6.11. The README documents bash, zsh, fish, powershell, and elvish. |
+| `completions` | Shell script from `clap_complete`. bash, zsh, fish, powershell, elvish. |
+| `upgrade` | Replaces an `install.sh` binary after checking `SHA256SUMS`. Refuses a brew or cargo build. |
 
-`LINK` is a 36-character hyphenated UUID (hex, case-insensitive, normalized to uppercase) or a slug. Slugs are 1–32 ASCII letters or digits and are case-sensitive. Local validation runs before the request.
+`LINK` is a 36-character hyphenated UUID (hex, case-insensitive, normalized to uppercase) or a slug. Slugs are 1–32 ASCII letters or digits and are case-sensitive. Local validation runs before the request, including the server's full reserved-slug list, checked ahead of the character rules so `sitemap.xml` and `icon-512.png` report `reserved` rather than `invalidCharacters`.
 
-List filters: `--slug` is a case-sensitive substring, `--target` is a case-insensitive substring of `targetURL`, `--sort` is `created`, `clicks`, `slug`, or `target`, `--order` overrides the default (clicks and created descend; slug and target ascend), `--limit` applies after the filter. `total` is the match count before the limit. The server itself returns every link, newest first, and has no query parameters. Created-at sorting parses RFC 3339, including fractional seconds, and breaks ties by id.
+List filters: `--slug` is a case-sensitive substring, `--target` is a case-insensitive substring of `targetURL`, `--min-clicks` and `--max-clicks` are an inclusive window, `--sort` is `created`, `clicks`, `slug`, or `target`, `--order` overrides the default (clicks and created descend; slug and target ascend), `--limit` applies after the filter. `total` is the match count before the limit. An inverted click range is exit 3 with no request. The server itself returns every link, newest first, and has no query parameters. Created-at sorting parses RFC 3339, including fractional seconds, and breaks ties by id.
 
-`get`, `stats`, `qr`, and `copy` do not request the redirect, so they do not count a click. `open` does. Public QR by slug sends no token; if a token is already configured, the CLI also loads the link so the JSON can include it. `qr UUID` needs the token. QR bytes are written atomically when `-o` is set, and the parent directory must already exist.
+`get`, `stats`, `qr`, `copy`, and `resolve` do not request the redirect, so they do not count a click. `open` does. Public QR by slug sends no token; if a token is already configured, the CLI also loads the link so the JSON can include it. `qr UUID` and `qr --terminal` need the token. QR bytes are written atomically when `-o` is set, and the parent directory must already exist.
+
+`--idempotent` compares the stored `targetURL` with the argument after the server's normalization (`target_url.rs` ports `NormalizeTargetURL`: percent-encoding, IDNA, IPv6 zone handling). Equal forms return the stored link with `existed: true` and no POST. A different destination is exit 5 with `existing_target_url`, `requested_target_url`, `existing_id`, and `existing_short_url`. Self-loop and alias-host checks stay on the server.
 
 ### Output, errors, and retries
 
-Success is one JSON object on stdout when the format is JSON. The default format is a table on a terminal and JSON otherwise. `--output` also accepts `plain` and `quiet`. Quiet prints only the short URL (nothing, when the command has no short URL to show). Failures write nothing to stdout. JSON and quiet errors are one object on stderr; table and plain errors look like `error[code]: message`.
+Success is one JSON object on stdout when the format is JSON. The default format is a table on a terminal and JSON otherwise. `--output` also accepts `plain` and `quiet`. Quiet prints only the short URL. Failures write nothing to stdout. JSON and quiet errors are one object on stderr; table and plain errors look like `error[code]: message`.
 
-Link fields keep the server names `targetURL`, `shortURL`, `createdAt`, and `clickCount`. The CLI prints `shortURL` from the response. It does not build a short URL from `--url`, because `WILLINKS_SHORTENER_HOST` can differ from the API origin.
+Link fields keep the server names `targetURL`, `shortURL`, `createdAt`, `clickCount`, and `expiresAt`. The CLI prints `shortURL` from the response. It does not build a short URL from `--url`, because `WILLINKS_SHORTENER_HOST` can differ from the API origin.
 
 | Exit | `code` | When |
 | --- | --- | --- |
@@ -58,23 +63,23 @@ Link fields keep the server names `targetURL`, `shortURL`, `createdAt`, and `cli
 | 8 | `server` | Other HTTP statuses, or a body that was not the JSON the CLI expected. |
 | 9 | `unavailable` | Keychain, clipboard, or opener. |
 
-`--dry-run` is valid for `create`, `update`, `delete`, `open`, and `copy`. A dry-run create of a new slug makes no request and returns the POST it would send. Dry-run update and delete still read the current link. `--retries` (0–8, default 0) retries idempotent GETs on connection failure, timeout, and HTTP 502, 503, and 504. Backoff starts at 100 ms and caps at 2 s. Create, update, and delete are not retried. `--timeout` is 1–300 seconds, default 20, with a connect timeout of at most 10 seconds. Response bodies over 2_000_000 bytes are rejected. Redirects are not followed, so a 3xx is an error and the bearer token stays on the configured origin. The user agent is `winks/<version>`.
+`--dry-run` is valid for `create`, `import`, `update`, `delete`, `open`, `copy`, and `resolve`. A dry-run create of a new slug makes no request and returns the POST it would send, plus the deadline PATCH it would follow with. Dry-run update and delete still read the current link. `--retries` (0–8, default 0) retries idempotent GETs and `PATCH` on connection failure, timeout, and HTTP 502, 503, and 504. Backoff starts at 100 ms and caps at 2 s. POST and DELETE are never retried. `--timeout` is 1–300 seconds, default 20, with a connect timeout of at most 10 seconds. Response bodies over 2_000_000 bytes are rejected. Redirects are not followed, so a 3xx is an error and the bearer token stays on the configured origin. The user agent is `winks/<version>`.
 
 ### Auth, URL, and files
 
 Token precedence: `--token-stdin` (one raw line, no `Bearer ` prefix), then `WINKS_TOKEN`, then the OS keychain. An empty `WINKS_TOKEN` is an error and does not fall through. The token is never a flag, so it does not appear in the process list. Debug output and HTTP client errors redact it.
 
-The keychain item is service `winks-admin-token`, account `winks`. macOS uses Keychain, Linux uses Secret Service (the release binary links libdbus statically; a daemon still has to be running), and the crate also selects the Windows keyring backend when built for Windows. `WINKS_DISABLE_KEYCHAIN=1` (also `true` or `yes`) skips the keychain. Login stores the token and does not check it with the server. The first authenticated command is the check. Logout deletes the local item and does not rotate the server token.
+The keychain item is service `winks-admin-token`, account `winks`. macOS uses Keychain, Linux uses Secret Service (the release binary links libdbus statically; a daemon still has to be running), and the crate also selects the Windows keyring backend when built for Windows. `WINKS_DISABLE_KEYCHAIN=1` (also `true` or `yes`) skips the keychain. Login stores the token and does not check it with the server. `status --auth` is the check: it sends `HEAD /api/links`, falls back to `GET /api/links` on 404, 405, or 501, and reports `authorized` or exits 6. Logout deletes the local item and does not rotate the server token.
 
 URL precedence: `--url`, `WINKS_URL`, the `url` key in the config file, then `https://willc.pro`. The value is an `http` or `https` origin with no userinfo, path, query, or fragment. Plain `http` is accepted only for localhost, `127.0.0.1`, and `::1`. The config file is `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Support/winks/config.toml` on macOS. `WINKS_CONFIG` overrides the path. Writes are atomic and mode `0600` on Unix, and unknown TOML keys are preserved. The only key the CLI sets is `url`.
 
-`open` uses `open` on macOS, `cmd /C start` on Windows, and `xdg-open` elsewhere. `copy` uses `pbcopy`, `clip`, or `wl-copy` then `xclip`.
+`open` uses `open` on macOS, `cmd /C start` on Windows, and `xdg-open` elsewhere. `copy` uses `pbcopy`, `clip`, or `wl-copy` then `xclip`, and emits OSC 52 on a terminal (tmux-wrapped when `TMUX` is set).
 
 ### Install
 
-The v0.1.0 release attaches archives and `SHA256SUMS` for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, and `x86_64-unknown-linux-gnu`. Those four artifacts were built locally; the release notes say later tags are built by `.github/workflows/release.yml`. `install.sh` detects OS and CPU, verifies `SHA256SUMS`, and installs the binary to `~/.local/bin` (or `WINKS_INSTALL_DIR`) without `sudo`. `scripts/render-formula.sh` renders a Homebrew formula that installs the binary and shell completions. The release workflow pushes that formula to `WillCraig/homebrew-winks` when `HOMEBREW_TAP_TOKEN` is set, and skips the tap with a warning when it is not. `cargo install --locked --git` remains the source path. Rust 1.85 or newer. There is no `rust-toolchain.toml`. `unsafe_code` is forbidden.
+The v0.1.0 release attaches archives and `SHA256SUMS` for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, and `x86_64-unknown-linux-gnu`. Those four artifacts were built locally; the release notes say later tags are built by `.github/workflows/release.yml`. `install.sh` detects OS and CPU, verifies `SHA256SUMS`, installs the binary to `~/.local/bin` (or `WINKS_INSTALL_DIR`) without `sudo`, and then writes bash, zsh, and fish completions under `$HOME`, printing the powershell and elvish one-liners. `winks upgrade` re-downloads a release, checks it against `SHA256SUMS`, and replaces the binary in place, refusing any path outside the install directory. `scripts/render-formula.sh` renders a Homebrew formula that installs the binary and shell completions. The release workflow pushes that formula to `WillCraig/homebrew-winks` when `HOMEBREW_TAP_TOKEN` is set, and skips the tap with a warning when it is not. `cargo install --locked --git` remains the source path. Rust 1.85 or newer. There is no `rust-toolchain.toml`. `unsafe_code` is forbidden.
 
-CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets`. The macOS job is the self-hosted Mac runner. The Ubuntu job is skipped while the repository is private. Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr.
+CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets`. The macOS job is the self-hosted Mac runner. The Ubuntu job is skipped while the repository is private. Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr. 96 tests pass: 52 unit, 32 CLI integration, 7 install-script, 5 upgrade.
 
 The repository is still private. [Issue #6](https://github.com/WillCraig/winks-cli/issues/6) is the open post-public checklist (hosted CI, fork-PR approval, private vulnerability reporting, a public Homebrew tap, and the tap token).
 
@@ -82,87 +87,81 @@ The repository is still private. [Issue #6](https://github.com/WillCraig/winks-c
 
 These are current behavior, called out so Next does not pretend they are unset.
 
-- `--idempotent` treats a slug as the same link only when the stored `targetURL` string equals the argument. The comparison happens before POST. A different string is exit 5, `conflict`, with both URLs in `details` and no HTTP status. The server has no idempotency key; a duplicate slug is always 409, and the stored destination is the normalized URL from `NormalizeTargetURL`.
-- Local reserved slugs are `admin`, `login`, `logout`, `static`, `health`, `favicon.ico`, `robots.txt`, `api`, and `qr` (`src/validate.rs`). The server list in `validation.go` also reserves `winks`, `assets`, `sitemap.xml`, `favicon.svg`, `apple-touch-icon.png`, `site.webmanifest`, `og.png`, `index.html`, `og-image.png`, `icon-32.png`, `icon-192.png`, and `icon-512.png`. `winks` and `assets` pass the CLI and then fail on the server. Dotted names that are only on the server list fail the CLI as `invalidCharacters` instead of `reserved`.
-- Self-loop and alias-host checks stay on the server (`Invalid targetURL: selfLoop`). The CLI does not know `WILLINKS_SHORTENER_HOST` or `WILLINKS_ALIAS_HOSTS`.
-- `winks status` and `winks health` can succeed while the token is missing or wrong. `GET /health` sends no token.
-- Slug lookup, idempotent create, unfiltered list, and unfiltered stats each download every link.
+- Two validators disagree. `validate_target_url` (`src/validate.rs:83`) only checks scheme, `//`, and a non-empty host, so it accepts `https://exa mple.com/x`, `https://[127.0.0.1]/x`, and `https://example.com:99999/x`; `normalize_target_url` (`src/target_url.rs:14`) rejects all three as `unparseable`. `create` therefore spends a request on a destination the CLI could have refused, and a bare (non-idempotent) create stores whatever the server accepts.
+- Lookup by slug, idempotent create, unfiltered list, unfiltered stats, and every idempotent `import` row each download every link (`find_slug`, `src/ops.rs:631`).
+- A keychain that exists but cannot be reached (headless Linux with no Secret Service, no `DBUS_SESSION_BUS_ADDRESS`) fails the whole command with exit 9, including `status` and `auth status`, which are documented as working without a token (`src/keychain.rs:46`).
+- `config unset url` reports `removed: true` whenever it rewrites the file, so unsetting a key that was never present still claims a removal (`src/ops.rs:448`).
+- `read_limited` calls `response.text()` and only then compares the length, so the 2 MB ceiling is applied after the body is already in memory (`src/client.rs:260`).
+- `list --output plain` writes seven TSV columns (`id`, `slug`, `targetURL`, …; `src/output.rs:196`); `import` accepts exactly two (`slug`, `targetURL`; `src/import.rs:107`). Only the JSON form round-trips.
+- `winks status` and `winks health` can succeed while the token is missing or wrong. `status --auth` is the command that proves it.
+- Self-loop and alias-host checks stay on the server. The CLI does not know `WILLINKS_SHORTENER_HOST` or `WILLINKS_ALIAS_HOSTS`.
 - Click totals on the server lag real clicks by up to one 250 ms flush. The CLI prints `clickCount` as the server sent it.
 - The HTTP client is reqwest with default features off, including `system-proxy`, so `HTTPS_PROXY` is not applied. There is no custom CA flag.
-- `install.sh` does not install shell completions. The formula does, for the shells Homebrew generates. The README examples cover bash, zsh, and fish. The binary also prints powershell and elvish.
-- There is no Windows archive. Windows keychain, clipboard, and opener code is compiled only when the crate is built for Windows. `install.sh` stops on any OS other than Linux or macOS.
+- The reserved-slug list is copied by hand from the server's `reservedSlugs`. A new server name is a CLI list update in the next release.
+- There is no Windows archive and no musl archive. Windows keychain, clipboard, and opener code is compiled only when the crate is built for Windows. `install.sh` stops on any OS other than Linux or macOS.
+- There is no `rust-toolchain.toml`; CI uses whatever rustup the self-hosted Mac has. The lockfile resolves crates that need Rust 1.85 or newer, so an older toolchain fails at `cargo metadata`, not at a readable MSRV error.
 
 ## Next
 
 Work in this section uses the existing API. New JSON fields are additive, so `schema_version` stays `1`. Each command change updates `skills/winks/SKILL.md` in the same release as the binary, because `winks skill` is versioned with the package.
 
-### 1. Reject the server's full reserved-slug list locally
+### 1. Cut the next tag
 
-`winks create --slug winks` and `--slug assets` should exit 3 with `Invalid slug: reserved` and make no request, the same way `--slug api` already does. Add every name in the server's `reservedSlugs` map, and keep the reserved check ahead of the character check so `sitemap.xml`, `index.html`, and the icon filenames report `reserved` rather than `invalidCharacters`.
+The only release is `v0.1.0` from 2026-10-16. Everything since — `resolve`, `import`, `--expires`, click thresholds, `status --auth`, PATCH retries, terminal QR, OSC 52, `install.sh` completions, and `winks upgrade` itself — is on `main` and in no artifact.
 
-Agents branch on those reason strings. A slug the CLI accepts and the server rejects spends a round trip and returns a different message than the skill describes. Copying the list is the whole change until [winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3) can generate it. A new reserved name on the server is a CLI list update in the next release.
+Why: `brew install`, `install.sh`, and `winks upgrade` all serve the October binary, so the binary and the bundled skill document describe different command sets. A tag is the only thing that closes that gap.
 
-### 2. Make `--idempotent` follow server normalization
+Behavior changed for agents (`--idempotent` now normalizes, the reserved list grew), so this is at least a patch bump. The release workflow is the path; the tap push still depends on `HOMEBREW_TAP_TOKEN` and on item 7 below.
 
-Today a second create with the same slug and a different spelling of the same destination exits 5 before POST. The server would have stored one normalized form (`NormalizeTargetURL`: percent-encoding, IDNA for non-ASCII hosts, and the component rules in `validation.go`) and still returned 409, because slug uniqueness does not compare destinations.
+### 2. Make local `targetURL` validation agree with the server
 
-The idempotent match should compare normalized forms, using the server's own fixtures as the test vectors, and return `existed: true` plus the stored link when those forms are equal. A real destination change still exits 5 with `existing_target_url`, `requested_target_url`, `existing_id`, and `existing_short_url`. The existing row stays in place. The server still has no idempotency key; this remains a client-side compare.
+Have `validate_target_url` delegate to `normalize_target_url` instead of re-implementing a weaker prefix check. Both already live in this crate; `target_url.rs` is the authority, and its tests already carry the server's rejection vectors (`https://exa mple.com/x`, `https://[127.0.0.1]/x`, `:65536`).
 
-Leave self-loop detection on the server. A local check against `--url` would miss `willc.pro` when the API origin is `127.0.0.1`, and it would miss alias hosts the CLI never sees.
+Why: agents branch on the local reason strings, and today `create` says nothing locally, spends a round trip, and returns a server message the skill does not describe.
 
-### 3. Prove the token from `status`
+### 3. Degrade to "no token" when the keychain is unreachable
 
-`winks health` is the liveness probe. `winks status` adds the resolved URL and whether a token is configured locally. Neither one sends the token, so a green status is how a rotated token gets missed. The README already tells people to run `winks list` as the first authenticated call, and that downloads every link.
+`keyring::Error::PlatformFailure` should mean "no token here" for reads: return `token_source: none` with the keychain marked unavailable, instead of failing the command. Writes and deletes keep exit 9.
 
-Add `winks status --auth`. It keeps the current fields and adds an authenticated check. Exit 6 with HTTP 401 when the token is rejected. Exit 6 with no HTTP status when no token is configured. On success, set `authorized` true. Prefer `HEAD /api/links` if this server answers HEAD on that route with the same auth as GET (the server feature list says GET routes also expose HEAD). If HEAD is not actually implemented, use `GET /api/links` and accept the body. Do not add a whoami endpoint for this. Login stays a local keychain write.
+Why: headless Linux servers are a documented install target, and `winks status` currently cannot run on one at all, even though it is the command the docs recommend before anything else.
 
-### 4. Inspect a redirect without counting a click
+### 4. Read the link list once per `import`
 
-`winks open` always hands `shortURL` to a browser, and `GET /:slug` counts a click. The server's `HEAD /:slug` returns the same `Location` and does not increment `clickCount`. The CLI never sends HEAD.
+Thread the list (or a slug index) through `import_file` instead of letting every idempotent row call `find_slug`, which issues its own `GET /api/links`.
 
-Add `winks resolve LINK`. Load the link the way `open` does, then HEAD `link.shortURL` with no bearer token and with redirects still disabled. Print the HTTP status and the `Location` header. JSON fields: `dry_run`, `status`, `location`, `link`. `--dry-run` resolves nothing and still returns the link. A missing `Location`, or a status other than 302, is a server error (exit 8) with those fields in `details`. `open` stays the command that counts a click. Resolve uses the public short URL from the link record, not the API origin, for the same reason the CLI refuses to invent `shortURL`.
+Why: a 50-row file makes 50 full downloads today; measured at three downloads for three rows. Import is the command people point at a backup of an existing collection, so the row count is the whole point.
 
-### 5. Profiles for willc.pro and the local server
+### 5. Report `removed` truthfully in `config unset`
 
-One config key and one keychain account means the local server and production share a slot. Today the safe switch is `WINKS_URL` plus `WINKS_TOKEN` for a single invocation, or overwriting `winks config set url` and running `winks auth login` again.
+Compare the key before and after the write instead of returning "the file changed", which is true whenever any other key survives.
 
-Add named profiles. `winks --profile local` and `WINKS_PROFILE` select one. The config file stores the profile's origin only. The token stays in the keychain, under an account derived from the profile name, and the default profile keeps service `winks-admin-token` and account `winks` so existing installs keep working. `auth login` and `auth logout` affect the selected profile. `--token-stdin` and `WINKS_TOKEN` still win for that invocation and still skip the keychain. `config show` reports the profile name. Unknown TOML keys stay preserved, which is already how the file is written.
+Why: `config unset` prints a boolean that scripts read, and today it is wrong in the common case of a config file with comments or extra keys.
 
-### 6. Click thresholds on `list` and `stats`
+### 6. Cover `open` in the integration suite
 
-The dashboard already filters and sorts clicks in the browser, and it shows total clicks and top links. `winks list --sort clicks --limit 10` is the top-links view. `winks stats` always returns every selected link, with `total_clicks`, and has no sort or limit of its own.
+`open` is the only command that changes server state and has no test: add one that puts a fake `xdg-open`/`open` on `PATH` and asserts the URL argument, plus a dry-run case that runs no opener.
 
-Add `--min-clicks` and `--max-clicks` to `list`, applied in `apply_list_query` with the other filters, so `total` is the count after the threshold and before `--limit`. Add the same two flags, plus `--sort`, `--order`, and `--limit`, to `stats`. One link argument to `stats` stays a single-link lookup and ignores the list filters.
+Why: it is the one command where a bug silently hands the wrong URL to a browser and counts a click on it.
 
-### 7. Retry PATCH when `--retries` is set
+### 7. Fix the Homebrew tap job before the next tag
 
-The skill tells agents that repeating `update` with the same destination is safe, and that create must not be repeated unless `--idempotent` and a slug are set. The client follows the create rule and also refuses to retry PATCH: `update` is sent with retries disabled. A 502 during `winks update` fails even when `--retries 3` was passed. The integration test for create locks this in: a 500 during create is a single POST.
+The job clones the tap, copies `winks.rb` into the fresh checkout, then runs `git diff --quiet` (which ignores untracked files) and `git commit -am` (which never stages them). On a first push it reports "Formula already up to date" or commits nothing. `WillCraig/homebrew-winks` also does not exist yet, so the clone fails before any of that.
 
-Honor `--retries` for `PATCH /api/links/:id` on the same conditions as GET (connect, timeout, 502, 503, 504). Leave POST and DELETE unretried. A second delete of a link that already disappeared is exit 4, so a blind retry is the wrong default. A lost create is still the idempotent path, which already re-reads the list after a 409.
+Why: the next tag is item 1, and the tap step fails silently under `set -euo pipefail` either way — one broken release is enough to leave `brew` on the old formula.
 
-### 8. Import a file through the existing create path
+### 8. Bound the response body before buffering it
 
-`winks list --json` is already an export. There is no way to send that file back. The server's v1 non-goals include a bulk API, and this command should not ask for one.
+Stream the body with a capped reader (or check `Content-Length` and then read at most `MAX_BODY_BYTES + 1`) instead of calling `response.text()` and measuring afterwards.
 
-Add `winks import FILE`. Accept either the list JSON (`links[]` with `slug` and `targetURL`) or a TSV of `slug` and `targetURL` with an optional empty slug. Each row uses the create path. A row with a slug uses `--idempotent` and the normalization rule from item 2. The command prints one JSON summary: `created`, `existed`, and `conflicts`, plus the per-row `link` or `details`. `--dry-run` prints the requests and performs no POST. A conflict stops that row and continues, and the process exits 5 if any row conflicted. Import does not delete.
+Why: the documented 2 MB ceiling does not protect memory today, and `winks list` is the call that reads the largest body this server produces.
 
-### 9. A QR and a copy that work in the terminal
+### 9. Let `list --output plain` feed `import`
 
-`winks copy` fails in SSH with exit 9 once `wl-copy` and `xclip` are absent, and the error already points at `link.shortURL`. When stdout is a terminal, also emit the short URL as an OSC 52 copy sequence, and still try the desktop clipboard tool when one exists. OSC 52 is best-effort: a terminal that ignores it does not fail the command if the desktop copy succeeded, and a missing desktop tool plus a non-terminal stdout stays exit 9.
+Either give `import` a `--header`/column-mapping reader or accept the seven-column list TSV by name, so the plain export is an export.
 
-`winks qr` should keep writing the server SVG, which is the image to hand someone (medium error correction, four-module border, black on white, encoding the short URL). Add `winks qr LINK --terminal` to print a Unicode QR of that same `shortURL` for a phone pointed at the terminal. The JSON names the rendering `terminal` and does not call it the server SVG.
+Why: the skill already calls list JSON "the file import reads back"; the plain form is the one people can open in a spreadsheet.
 
-### 10. Completions and upgrade for the curl install
-
-Homebrew installs completions because the formula runs `winks completions`. `install.sh` copies the binary only. After a successful install, also install bash, zsh, and fish completions into the per-user completion directories when those directories can be created under `$HOME`. Print the one-liners for powershell and elvish the way the README already does.
-
-Add `winks upgrade` for a binary that `install.sh` installed. It reads the latest GitHub Release (or `WINKS_VERSION`), checks `SHA256SUMS`, and replaces the executable in `WINKS_INSTALL_DIR` or `~/.local/bin`. If the running binary is not in that directory, exit 2 and tell the user to use `brew upgrade winks` or `cargo install`. Upgrade does not touch the keychain or the config file.
-
-### 11. Publish the next tag after the correctness fixes
-
-Items 1 and 2 change behavior agents already rely on. They belong in a `v0.1.1` (or whatever version bump matches the change) so `install.sh` and the Homebrew formula stop serving the October binary. The release workflow is already the path for that tag. The tap push still depends on `HOMEBREW_TAP_TOKEN`.
-
-[Issue #6](https://github.com/WillCraig/winks-cli/issues/6) stays operator work for making the repo public: the Ubuntu CI job, fork-PR approval, private vulnerability reporting, and a public `WillCraig/homebrew-winks`. None of that is a missing command.
+Tracked elsewhere, not repeated here: named profiles ([#17](https://github.com/WillCraig/winks-cli/issues/17)), fetch-by-slug ([#30](https://github.com/WillCraig/winks-cli/issues/30)), and in-place slug rename ([#31](https://github.com/WillCraig/winks-cli/issues/31)).
 
 ## Later
 
@@ -170,21 +169,15 @@ These are worth doing after Next. Each one names its dependency. None of them ex
 
 ### Get one slug without downloading every link
 
-`find_slug` is `GET /api/links` and a linear scan. Idempotent create, `get SLUG`, `update` by slug, `delete` by slug, `qr` by slug when a token is present, `open`, and `copy` all pay that cost. A personal collection can live with it. The break is the download, not the in-memory sort.
+`find_slug` is `GET /api/links` and a linear scan. Idempotent create, `get SLUG`, `update` by slug, `delete` by slug, `qr` by slug when a token is present, `open`, and `copy` all pay that cost. A personal collection can live with it. The break is the download, not the in-memory sort. Tracked as [#30](https://github.com/WillCraig/winks-cli/issues/30).
 
 The server change to ask for, when the download becomes painful, is fetch-by-slug. The CLI would use it inside `find_slug` and would keep filtering and sorting the full list in the client. The server feature list calls server-side search, filter, and pagination a v1 non-goal, so this waits for a real list size.
 
 ### Rename a slug without resetting its clicks
 
-`PATCH` can change `targetURL`, `paused`, and `expiresAt`. It preserves id, slug, `createdAt`, and `clickCount`. A rename today is delete plus create: the slug becomes free, the count goes back to 0, and the id changes. Slug editing is a stated v1 non-goal.
+`PATCH` can change `targetURL`, `paused`, and `expiresAt`. It preserves id, slug, `createdAt`, and `clickCount`. A rename today is delete plus create: the slug becomes free, the count goes back to 0, and the id changes. Slug editing is a stated v1 non-goal. Tracked as [#31](https://github.com/WillCraig/winks-cli/issues/31).
 
 When the server can change a slug in place and keep the count, the CLI command is `winks update LINK --slug NEW`. It uses the same local reserved-slug check as create. Until that PATCH exists, `update` does not rename the slug.
-
-### A deadline on a link
-
-The server stores `expiresAt` on `PATCH /api/links/:id` (`null` clears it) and stops the redirect, without a click, once that time is no longer in the future. The slug and `clickCount` stay. `POST /api/links` still does not accept the field. Disable and scheduled redirects remain out of scope.
-
-The CLI flag is `create --expires` (POST, then PATCH) and `update --expires` / `update --clear-expires`. `list` prints the `expiresAt` the server returns. The CLI does not delete a link to fake expiry.
 
 ### Watch a total after you share a link
 
@@ -204,7 +197,7 @@ Add a config `cacert` path and a config `proxy` URL, overridable by flags, appli
 
 ### Check the client against a shared API spec
 
-[winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3) is the OpenAPI (or equivalent) document for every client. When it exists, CI should diff the CLI's routes, JSON names, and the reserved-slug list against it. Until it exists, `src/client.rs` and the server API table remain the reference. `schema_version` moves from 1 only when a JSON field is removed or renamed. Adding a field or a command does not.
+[winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3) is the OpenAPI (or equivalent) document for every client. When it exists, CI should diff the CLI's routes, JSON names, and the reserved-slug list against it. Until it exists, `src/client.rs`, `src/target_url.rs`, and the server API table remain the reference. `schema_version` moves from 1 only when a JSON field is removed or renamed. Adding a field or a command does not.
 
 ### Complete link arguments with real slugs
 
@@ -226,5 +219,6 @@ The iOS app calls the server directly, as the README already describes.
 - `--url` stays an origin. The bearer token is sent only there. Redirects stay off.
 - `shortURL` in output stays the server's value.
 - Create and delete stay out of automatic retries.
+- Local destination validation follows the server's normalizer, not a second copy of the rules.
 - New commands are documented in `skills/winks/SKILL.md` at the same version as the binary.
 - `schema_version` stays `1` until a breaking JSON change.
