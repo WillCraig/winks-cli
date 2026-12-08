@@ -12,19 +12,21 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # macOS checks run on the self-hosted runner on Will's Mac, never on
-  # GitHub's billed macOS runners.
+  # macOS checks run on a GitHub-hosted runner so a public repo never gets
+  # access to Will's Mac. macos-14 was retired on 2026-11-02; macos-15 is the
+  # pinned arm64 replacement.
   macos:
-    name: macos (self-hosted)
-    runs-on: [self-hosted, macOS, ARM64, winks-cli]
+    name: macos-15
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Rust toolchain
-        # Use the Mac's existing rustup install. Don't change its default.
-        run: |
-          rustup component add rustfmt clippy
-          cargo --version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust version
+        run: cargo --version
 
       - name: Format
         run: cargo fmt --all -- --check
