@@ -158,13 +158,21 @@ fn watch_git_refs(manifest: &Path) {
         return;
     };
     let git_dir = PathBuf::from(git_dir);
-    for name in ["HEAD", "packed-refs"] {
-        println!("cargo:rerun-if-changed={}", git_dir.join(name).display());
+    println!("cargo:rerun-if-changed={}", git_dir.join("HEAD").display());
+    // Shared refs (heads, remote-tracking branches, packed-refs) live in the
+    // common dir; a fetch updates refs/remotes/origin/main without touching
+    // the checked-out branch, which must still refresh the version.
+    let common_dir = git(manifest, &["rev-parse", "--git-common-dir"])
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or(git_dir);
+    for name in ["packed-refs", "refs/heads/main", "refs/remotes/origin/main"] {
+        println!("cargo:rerun-if-changed={}", common_dir.join(name).display());
     }
     if let Some(symbolic) = git(manifest, &["symbolic-ref", "-q", "HEAD"]) {
         println!(
             "cargo:rerun-if-changed={}",
-            git_dir.join(symbolic).display()
+            common_dir.join(symbolic).display()
         );
     }
 }
