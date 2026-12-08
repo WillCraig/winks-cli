@@ -19,8 +19,32 @@ mod upgrade;
 mod validate;
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const SKILL_MD: &str = include_str!("../skills/winks/SKILL.md");
+include!(concat!(env!("OUT_DIR"), "/version.rs"));
+pub const SKILL_MD: &str = include_str!(concat!(env!("OUT_DIR"), "/skill.md"));
 
 pub fn execute() -> i32 {
     cli::execute()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VERSION;
+
+    #[test]
+    fn version_is_three_numbers() {
+        // Computed MAJOR.MINOR.PATCH, or the unknown-history fallback.
+        let core = VERSION.split('+').next().unwrap_or("");
+        let parts: Vec<&str> = core.split('.').collect();
+        assert_eq!(parts.len(), 3, "{VERSION}");
+        assert!(
+            parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())),
+            "{VERSION}"
+        );
+        assert!(
+            VERSION.ends_with("+unknown") || !VERSION.contains('+'),
+            "{VERSION}"
+        );
+    }
 }

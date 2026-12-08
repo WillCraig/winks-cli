@@ -20,10 +20,16 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
 
       - name: Rust version
         run: cargo --version
@@ -37,6 +43,18 @@ jobs:
       - name: Test
         run: cargo test --all-targets
 
+      # Version calculation from git (AGENTS.md "Versioning (hard rule)").
+      # fetch-depth: 0 is required, or the first-parent count is wrong.
+      - name: Check version
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
+          BASE_REF: ${{ github.event.pull_request.base.ref && format('origin/{0}', github.event.pull_request.base.ref) || 'origin/main' }}
+        run: |
+          bun test scripts/version.test.ts
+          bun scripts/version.ts --check --check-built
+
   # GitHub-hosted Linux minutes are billed while the repo is private, so this
   # job only runs once the repo is public (where standard runners are free).
   linux:
@@ -45,10 +63,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
 
       - name: Install Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libdbus-1-dev
@@ -61,3 +85,59 @@ jobs:
 
       - name: Test
         run: cargo test --all-targets
+
+      # Version calculation from git (AGENTS.md "Versioning (hard rule)").
+      # fetch-depth: 0 is required, or the first-parent count is wrong.
+      - name: Check version
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
+          BASE_REF: ${{ github.event.pull_request.base.ref && format('origin/{0}', github.event.pull_request.base.ref) || 'origin/main' }}
+        run: |
+          bun test scripts/version.test.ts
+          bun scripts/version.ts --check --check-built
+
+  # Per-commit annotated tag (AGENTS.md "Versioning (hard rule)" point 8).
+  # Runs only on pushes to main, after the macos checks pass. Idempotent:
+  # skip when the tag already points at this commit, fail when it points at
+  # another. Only this job may write tags.
+  tag:
+    name: tag
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Compute version
+        id: version
+        run: echo "version=$(bun scripts/version.ts --print)" >> "$GITHUB_OUTPUT"
+
+      - name: Tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          existing="$(git rev-list -n 1 "$tag" 2>/dev/null || true)"
+          if [ -n "$existing" ]; then
+            if [ "$existing" = "$GITHUB_SHA" ]; then
+              echo "Tag $tag already points at $GITHUB_SHA; skipping."
+              exit 0
+            fi
+            echo "::error::Tag $tag already exists on $existing, not $GITHUB_SHA"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "winks ${tag}" "$GITHUB_SHA"
+          git push origin "$tag"

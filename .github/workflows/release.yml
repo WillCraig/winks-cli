@@ -1,11 +1,15 @@
 name: Release
 
-# Runs only on version tags pushed by a maintainer. Never runs for pull requests.
+# Manual only: dispatch with the version tag to publish (e.g. v0.1.17).
+# Per-commit tags are created by ci.yml; publishing stays manual so the
+# release gate (a maintainer dispatching this workflow) is unchanged.
 # Uses GitHub-hosted runners only (free for public repositories).
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to publish (e.g. v0.1.17)"
+        required: true
 
 permissions:
   contents: read
@@ -32,7 +36,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
+          ref: ${{ inputs.version }}
           persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # The tag must equal the version the build reports.
+      - name: Verify tag matches computed version
+        env:
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          computed="v$(bun scripts/version.ts --print)"
+          if [ "$computed" != "$RELEASE_TAG" ]; then
+            echo "::error::Tag $RELEASE_TAG does not match the git-derived version $computed"
+            exit 1
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -89,6 +111,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.version }}
           generate_release_notes: true
           files: |
             artifacts/winks-*.tar.gz
@@ -105,10 +128,11 @@ jobs:
     needs: release
     runs-on: ubuntu-latest
     # Skip pre-releases (tags with a hyphen, e.g. v0.2.0-rc.1).
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ !contains(inputs.version, '-') }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.version }}
           persist-credentials: false
 
       - uses: actions/download-artifact@v4
@@ -117,7 +141,7 @@ jobs:
           path: artifacts
 
       - name: Render formula
-        run: scripts/render-formula.sh "${GITHUB_REF_NAME}" artifacts/SHA256SUMS > winks.rb
+        run: scripts/render-formula.sh "${{ inputs.version }}" artifacts/SHA256SUMS > winks.rb
 
       - name: Push to WillCraig/homebrew-winks
         env:
@@ -139,5 +163,5 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "winks ${GITHUB_REF_NAME}"
+          git commit -am "winks ${{ inputs.version }}"
           git push origin HEAD

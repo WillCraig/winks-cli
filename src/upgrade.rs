@@ -218,7 +218,7 @@ fn download(url: &str, timeout: Duration) -> Result<Vec<u8>, Error> {
                 attempt.error(RedirectRejected)
             }
         }))
-        .user_agent(format!("winks/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("winks/{}", crate::VERSION))
         .build()
         .map_err(|err| Error::network(format!("Could not build the release client: {err}")))?;
     let response = client.get(url).send().map_err(download_error)?;

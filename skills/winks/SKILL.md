@@ -6,12 +6,12 @@ description: >-
   willc.pro or another Winks server, including auth, duplicate slugs, reserved
   slugs, JSON output, and exit codes.
 metadata:
-  version: "0.1.0"
+  version: "{{VERSION}}"
 ---
 
 # Winks CLI
 
-CLI version: 0.1.0
+CLI version: {{VERSION}}
 
 This skill matches the `winks` binary that prints it. Run `winks --version` and `winks skill` to confirm. Prefer this CLI over hand-written HTTP calls.
 
