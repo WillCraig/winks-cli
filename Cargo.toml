@@ -50,3 +50,10 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Versioning baseline (AGENTS.md "Versioning (hard rule)"). [package] version is
+# the baseline commit's version; PATCH is calculated from git by build.rs and
+# scripts/version.ts, never hand-edited. Keep in sync with the v0.1.0 tag.
+[package.metadata.version-baseline]
+commit = "c2b50ab3d537dfa8cfbfb5ffb8d1f782b8dfdbce"
+starting-patch = 0

@@ -768,12 +768,30 @@ fn help_version_skill_completions_config_and_auth_status() {
     assert!(help.stdout.contains("--idempotent"));
 
     let version = execute(command().arg("--version"));
-    assert_eq!(version.stdout.trim(), "winks 0.1.0");
+    assert_eq!(version.code, 0, "{}", version.stderr);
+    let reported = version.stdout.trim();
+    let core = reported
+        .strip_prefix("winks ")
+        .expect("version must name the winks binary");
+    let semver = core.split('+').next().unwrap_or("");
+    let parts: Vec<&str> = semver.split('.').collect();
+    assert_eq!(
+        parts.len(),
+        3,
+        "version must be MAJOR.MINOR.PATCH: {reported}"
+    );
+    assert!(
+        parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())),
+        "version must be numeric: {reported}"
+    );
 
     let skill = execute(command().args(["--json", "skill"]));
     assert_eq!(skill.code, 0, "{}", skill.stderr);
     assert!(skill.stdout.starts_with("---\n"));
-    assert!(skill.stdout.contains("CLI version: 0.1.0"));
+    assert!(skill.stdout.contains(&format!("version: \"{core}\"")));
+    assert!(skill.stdout.contains(&format!("CLI version: {core}")));
 
     let completions = execute(command().args(["completions", "zsh"]));
     assert_eq!(completions.code, 0, "{}", completions.stderr);

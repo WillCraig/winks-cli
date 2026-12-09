@@ -36,7 +36,7 @@ Set WINKS_TOKEN, run `winks auth login`, or pass --token-stdin.";
 #[derive(Parser)]
 #[command(
     name = "winks",
-    version,
+    version = crate::VERSION,
     about = "Manage short links on a Winks server",
     long_about = "Manage short links on a Winks server.\n\nDesigned for people and for AI agents: stable JSON, distinct exit codes, and no prompts when stdin is not a terminal.",
     after_help = EXAMPLES,
@@ -684,7 +684,7 @@ mod tests {
 
     #[test]
     fn skill_is_wired_to_the_package_version() {
-        let version = env!("CARGO_PKG_VERSION");
+        let version = crate::VERSION;
         assert!(SKILL_MD.starts_with("---\n"));
         assert!(SKILL_MD.contains("name: winks\n"));
         assert!(SKILL_MD.contains(&format!("version: \"{version}\"")));
