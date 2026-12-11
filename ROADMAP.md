@@ -145,9 +145,9 @@ Why: it is the one command where a bug silently hands the wrong URL to a browser
 
 ### 7. Fix the Homebrew tap job before the next tag
 
-The job clones the tap, copies `winks.rb` into the fresh checkout, then runs `git diff --quiet` (which ignores untracked files) and `git commit -am` (which never stages them). On a first push it reports "Formula already up to date" or commits nothing. `WillCraig/homebrew-winks` also does not exist yet, so the clone fails before any of that.
+The job clones the tap, copies `winks.rb` into the fresh checkout, stages it with `git add Formula/winks.rb`, gates on `git diff --cached --quiet`, and commits with `git commit -m`. Staging before the gate is what lets a first push — where `Formula/winks.rb` is untracked in the fresh clone, invisible to `git diff --quiet` and never staged by `git commit -am` — be committed instead of reported as "Formula already up to date". `WillCraig/homebrew-winks` exists and is public, seeded manually with a tracked `Formula/winks.rb`, so routine bumps modified a tracked file and worked; the staging bug bit only when the formula was new, deleted, or renamed in the tap. The remaining blocker is operational, tracked in [#6](https://github.com/WillCraig/winks-cli/issues/6): `HOMEBREW_TAP_TOKEN` must be set, or the job warns and skips the tap update.
 
-Why: the next tag is item 1, and the tap step fails silently under `set -euo pipefail` either way — one broken release is enough to leave `brew` on the old formula.
+Why: the next tag is item 1, and the tap step failed silently under `set -euo pipefail` — one broken release is enough to leave `brew` on the old formula.
 
 ### 8. Bound the response body before buffering it
 
