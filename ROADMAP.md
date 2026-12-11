@@ -79,9 +79,9 @@ URL precedence: `--url`, `WINKS_URL`, the `url` key in the config file, then `ht
 
 The v0.1.0 release attaches archives and `SHA256SUMS` for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, and `x86_64-unknown-linux-gnu`. Those four artifacts were built locally; the release notes say later tags are built by `.github/workflows/release.yml`. `install.sh` detects OS and CPU, verifies `SHA256SUMS`, installs the binary to `~/.local/bin` (or `WINKS_INSTALL_DIR`) without `sudo`, and then writes bash, zsh, and fish completions under `$HOME`, printing the powershell and elvish one-liners. `winks upgrade` re-downloads a release, checks it against `SHA256SUMS`, and replaces the binary in place, refusing any path outside the install directory. `scripts/render-formula.sh` renders a Homebrew formula that installs the binary and shell completions. The release workflow pushes that formula to `WillCraig/homebrew-winks` when `HOMEBREW_TAP_TOKEN` is set, and skips the tap with a warning when it is not. `cargo install --locked --git` remains the source path. Rust 1.85 or newer. There is no `rust-toolchain.toml`. `unsafe_code` is forbidden.
 
-CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets`. The macOS job is the self-hosted Mac runner. The Ubuntu job is skipped while the repository is private. Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr. 96 tests pass: 52 unit, 32 CLI integration, 7 install-script, 5 upgrade.
+CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets` on GitHub-hosted `macos-15` and `ubuntu-latest` runners (the self-hosted Mac runner retired in #48; the Ubuntu job runs now that the repository is public). Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr. 105 tests pass: 59 unit, 34 CLI integration, 7 install-script, 5 upgrade.
 
-The repository is still private. [Issue #6](https://github.com/WillCraig/winks-cli/issues/6) is the open post-public checklist (hosted CI, fork-PR approval, private vulnerability reporting, a public Homebrew tap, and the tap token).
+The repository is public, as is `WillCraig/homebrew-winks`. [Issue #6](https://github.com/WillCraig/winks-cli/issues/6) is the open post-public checklist: hosted CI, private vulnerability reporting, fork-PR approval for all external contributors, and the public tap are done, and `brew install WillCraig/winks/winks` has been smoke-checked (the formula still serves v0.1.0). What remains is the `HOMEBREW_TAP_TOKEN` secret — until it is set the release workflow warn-skips the tap bump, and failing loudly instead is deferred until the secret is confirmed set — and the next non-prerelease Release dispatch as the first end-to-end proof.
 
 ### Sharp edges that are already specified
 
@@ -99,7 +99,7 @@ These are current behavior, called out so Next does not pretend they are unset.
 - The HTTP client is reqwest with default features off, including `system-proxy`, so `HTTPS_PROXY` is not applied. There is no custom CA flag.
 - The reserved-slug list is copied by hand from the server's `reservedSlugs`. A new server name is a CLI list update in the next release.
 - There is no Windows archive and no musl archive. Windows keychain, clipboard, and opener code is compiled only when the crate is built for Windows. `install.sh` stops on any OS other than Linux or macOS.
-- There is no `rust-toolchain.toml`; CI uses whatever rustup the self-hosted Mac has. The lockfile resolves crates that need Rust 1.85 or newer, so an older toolchain fails at `cargo metadata`, not at a readable MSRV error.
+- There is no `rust-toolchain.toml`; CI installs stable Rust with `dtolnay/rust-toolchain` on the hosted runners. The lockfile resolves crates that need Rust 1.85 or newer, so an older toolchain fails at `cargo metadata`, not at a readable MSRV error.
 
 ## Next
 
