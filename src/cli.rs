@@ -31,7 +31,13 @@ Examples:
   winks --quiet create https://example.com --slug docs --idempotent
 
 The admin token is never accepted as a flag and is never printed.
-Set WINKS_TOKEN, run `winks auth login`, or pass --token-stdin.";
+Set WINKS_TOKEN, run `winks auth login`, or pass --token-stdin.
+
+Profiles keep a local and a production server apart:
+  winks --profile local config set url http://127.0.0.1:8080
+  winks --profile local auth login
+  winks --profile local list
+Without --profile or WINKS_PROFILE the default profile is used.";
 
 #[derive(Parser)]
 #[command(
@@ -48,6 +54,13 @@ struct Cli {
     /// Server origin. Overrides WINKS_URL and the config file.
     #[arg(long, global = true, value_name = "URL")]
     url: Option<String>,
+
+    /// Named profile. Overrides WINKS_PROFILE. The default profile is
+    /// `default`; a named profile's origin is `[profiles.NAME] url` in the
+    /// config file and its token is stored under a per-profile keychain
+    /// account.
+    #[arg(long, global = true, value_name = "NAME")]
+    profile: Option<String>,
 
     /// Read the admin token from stdin. Never pass the token as an argument.
     #[arg(long, global = true)]
@@ -306,12 +319,25 @@ struct QrArgs {
     terminal: bool,
 }
 
-struct PlatformStore;
+struct PlatformStore {
+    profile: String,
+}
 
 impl SecretStore for PlatformStore {
     fn get(&self) -> Result<Option<String>, Error> {
-        keychain::get()
+        keychain::get_for_profile(&self.profile)
     }
+}
+
+fn resolved_profile(cli: &Cli) -> Result<String, Error> {
+    let env_profile = match std::env::var("WINKS_PROFILE") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(Error::validation("WINKS_PROFILE is not valid Unicode."));
+        }
+    };
+    crate::config::resolve_profile(cli.profile.as_deref(), env_profile.as_deref())
 }
 
 pub fn execute() -> i32 {
@@ -358,18 +384,20 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         command: AuthCommand::Login,
     } = &cli.command
     {
+        let profile = resolved_profile(cli)?;
         let token = login_secret(
             stdin_token.as_deref(),
             cli.non_interactive,
             stdin_is_terminal,
         )?;
-        return ops::auth_login(&token);
+        return ops::auth_login(&token, &profile);
     }
     if let Command::Auth {
         command: AuthCommand::Logout,
     } = &cli.command
     {
-        return ops::auth_logout();
+        let profile = resolved_profile(cli)?;
+        return ops::auth_logout(&profile);
     }
     if let Command::Skill = &cli.command {
         return Ok(Box::new(output::DocumentView {
@@ -398,13 +426,15 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         command: ConfigCommand::Set { key, value },
     } = &cli.command
     {
-        return ops::config_set(&config_path, key, value);
+        let profile = resolved_profile(cli)?;
+        return ops::config_set(&config_path, key, value, &profile);
     }
     if let Command::Config {
         command: ConfigCommand::Unset { key },
     } = &cli.command
     {
-        return ops::config_unset(&config_path, key);
+        let profile = resolved_profile(cli)?;
+        return ops::config_unset(&config_path, key, &profile);
     }
 
     let read_file = matches!(
@@ -419,11 +449,13 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
             .map(str::trim)
             .unwrap_or("")
             .is_empty());
+    let profile = resolved_profile(cli)?;
     let (resolved, file_url) = ops::load_runtime_url(
         cli.url.as_deref(),
         std::env::var("WINKS_URL").ok().as_deref(),
         &config_path,
         read_file,
+        &profile,
     )?;
     let allow_keychain = allow_keychain(&cli.command) && !disabled_from_env();
     let env_token = std::env::var("WINKS_TOKEN");
@@ -431,13 +463,18 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         Ok(value) => Ok(value.as_str()),
         Err(err) => Err(err.clone()),
     };
+    // --token-stdin and WINKS_TOKEN still win inside resolve_token and skip
+    // the keychain; only the keychain fallback reads this profile's account.
     let token = token::resolve_token(
         stdin_token.as_deref(),
         env_token,
         allow_keychain,
-        &PlatformStore,
+        &PlatformStore {
+            profile: profile.clone(),
+        },
     )?;
     let app = App {
+        profile,
         base_url: resolved.url,
         url_source: resolved.source,
         token: token.value().map(str::to_string),
@@ -748,6 +785,8 @@ mod tests {
         assert!(SKILL_MD.contains("winks upgrade"));
         assert!(SKILL_MD.contains("brew upgrade winks"));
         assert!(SKILL_MD.contains("does not read or change the keychain"));
+        assert!(SKILL_MD.contains("--profile"));
+        assert!(SKILL_MD.contains("WINKS_PROFILE"));
         assert!(SKILL_MD.contains("--expires"));
         assert!(SKILL_MD.contains("--clear-expires"));
         assert!(SKILL_MD.contains("expiresAt"));

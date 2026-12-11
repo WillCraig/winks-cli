@@ -30,7 +30,7 @@ Token precedence, highest first:
 
 1. `--token-stdin` (one raw token line; no `Bearer ` prefix)
 2. `WINKS_TOKEN`
-3. OS keychain item service `winks-admin-token`, account `winks`
+3. OS keychain item service `winks-admin-token`, account `winks` for the default profile or `winks-<profile>` for a named profile (see Profiles)
 
 `WINKS_TOKEN` set to an empty string is an error. It does not fall through to the keychain.
 
@@ -44,6 +44,8 @@ winks config show --json
 ```
 
 Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Support/winks/config.toml` on macOS. Override the path with `WINKS_CONFIG`. Set `WINKS_DISABLE_KEYCHAIN=1` in CI so the process does not touch the OS keychain.
+
+Profiles: `--profile NAME` or `WINKS_PROFILE` (the flag wins) selects a named profile; with neither, the profile is `default`. A named profile's origin is `[profiles.NAME] url` in the config file — `winks --profile local config set url http://127.0.0.1:8080` stores it there, while the default profile keeps the top-level `url` key. A named profile with no stored url falls back to `--url`, `WINKS_URL`, then `https://willc.pro`; it never inherits the default profile's url. `auth login`, `auth logout`, `auth status`, and keychain token reads use the selected profile's keychain account (`winks-<name>`, service `winks-admin-token`); the default profile keeps account `winks`. `--token-stdin` and `WINKS_TOKEN` still win for that invocation and skip the keychain. Profile names are 1-64 letters, digits, `-`, or `_`. `config show`, `status`, and `auth.status` report `profile`; `auth.login`, `auth.logout`, `config.set`, and `config.unset` include it too.
 
 `winks status --json` checks the resolved URL, whether a token is configured, and `GET /health`. `/health` is process liveness only. It does not mean the database is ready, and it does not send the token.
 
@@ -62,6 +64,7 @@ Config file: `$XDG_CONFIG_HOME/winks/config.toml`, or `~/Library/Application Sup
 | `--retries N` | Retry idempotent GETs, `update` (PATCH), the HEAD from `status --auth`, and the public HEAD from `resolve`, on connection failures, timeouts, and HTTP 502, 503, and 504. `N` is 0 through 8. Default 0. POST and DELETE are not retried. |
 | `--timeout SECS` | HTTP timeout, 1 through 300. Default 20. |
 | `--url URL` | Server origin, without a path, query, user, or password. |
+| `--profile NAME` | Named profile (`WINKS_PROFILE` when the flag is absent; otherwise `default`). Its origin and keychain token are stored per profile. |
 | `--token-stdin` | Read the token from stdin. |
 
 `winks skill` and `winks completions` always print their document and ignore `--output`.
@@ -154,13 +157,13 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | `resolve` | `dry_run`, `link`, and on a real HEAD, `status` and `location` |
 | `copy` | `dry_run`, `copied`, `osc52`, `link` |
 | `health` | `url`, `healthy`, `status` |
-| `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `keychain_unavailable`, `healthy`, `status`. `authorized` is present only for `status --auth`. |
-| `auth.status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `keychain_unavailable` |
-| `auth.login` | `stored`, `token_source` |
-| `auth.logout` | `removed` |
-| `config.show` | `url`, `url_source`, `config_path`, optional `file_url`, token fields |
-| `config.set` | `config_path`, `url` |
-| `config.unset` | `config_path`, `removed` |
+| `status` | `profile`, `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `keychain_unavailable`, `healthy`, `status`. `authorized` is present only for `status --auth`. |
+| `auth.status` | `profile`, `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `keychain_unavailable` |
+| `auth.login` | `profile`, `stored`, `token_source` |
+| `auth.logout` | `profile`, `removed` |
+| `config.show` | `profile`, `url`, `url_source`, `config_path`, optional `file_url`, token fields |
+| `config.set` | `config_path`, `profile`, `url` |
+| `config.unset` | `config_path`, `profile`, `removed` |
 | `config.path` | `config_path` |
 | `upgrade` | `version`, `path`, `target` |
 

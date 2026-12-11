@@ -20,6 +20,7 @@ fn command() -> Command {
     cmd.env("WINKS_DISABLE_KEYCHAIN", "1")
         .env_remove("WINKS_TOKEN")
         .env_remove("WINKS_URL")
+        .env_remove("WINKS_PROFILE")
         .env_remove("WINKS_CONFIG")
         .env("NO_PROXY", "*")
         .env("no_proxy", "*")
@@ -815,6 +816,7 @@ fn help_version_skill_completions_config_and_auth_status() {
     ]));
     assert_eq!(set.code, 0, "{}", set.stderr);
     assert_eq!(json_value(&set.stdout)["url"], "https://links.example");
+    assert_eq!(json_value(&set.stdout)["profile"], "default");
 
     let shown = execute(
         command()
@@ -826,6 +828,7 @@ fn help_version_skill_completions_config_and_auth_status() {
     let shown = json_value(&shown.stdout);
     assert_eq!(shown["url"], "https://links.example");
     assert_eq!(shown["url_source"], "config");
+    assert_eq!(shown["profile"], "default");
     assert_eq!(shown["token_present"], true);
     assert_eq!(shown["token_source"], "env");
 
@@ -836,6 +839,7 @@ fn help_version_skill_completions_config_and_auth_status() {
     );
     assert_eq!(unset.code, 0, "{}", unset.stderr);
     assert_eq!(json_value(&unset.stdout)["removed"], true);
+    assert_eq!(json_value(&unset.stdout)["profile"], "default");
     assert!(!path.exists());
 
     let status = execute(
@@ -847,6 +851,7 @@ fn help_version_skill_completions_config_and_auth_status() {
     let status = json_value(&status.stdout);
     assert_eq!(status["token_present"], true);
     assert_eq!(status["token_source"], "env");
+    assert_eq!(status["profile"], "default");
     assert_eq!(status["keychain_disabled"], true);
 
     let mut login = command();
@@ -858,6 +863,285 @@ fn help_version_skill_completions_config_and_auth_status() {
 
     let missing = execute(command().args(["--json", "get", "docs"]));
     assert_eq!(missing.code, 6, "{}", missing.stderr);
+}
+
+#[test]
+fn named_profiles_store_their_url_and_config_show_reports_the_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    let set = execute(command().env("WINKS_CONFIG", &path).args([
+        "--json",
+        "--profile",
+        "local",
+        "config",
+        "set",
+        "url",
+        "http://127.0.0.1:8080/",
+    ]));
+    assert_eq!(set.code, 0, "{}", set.stderr);
+    let set = json_value(&set.stdout);
+    assert_eq!(set["profile"], "local");
+    assert_eq!(set["url"], "http://127.0.0.1:8080");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[profiles.local]"), "{text}");
+    assert!(text.contains("http://127.0.0.1:8080"), "{text}");
+
+    let shown = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_PROFILE", "local")
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "config", "show"]),
+    );
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let shown = json_value(&shown.stdout);
+    assert_eq!(shown["profile"], "local");
+    assert_eq!(shown["url"], "http://127.0.0.1:8080");
+    assert_eq!(shown["url_source"], "config");
+    assert_eq!(shown["file_url"], "http://127.0.0.1:8080");
+    assert_eq!(shown["token_source"], "env");
+
+    // The flag beats WINKS_PROFILE, and the default profile is untouched:
+    // it still reads the top-level key (absent here) and falls back to the
+    // built-in origin.
+    let shown = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_PROFILE", "local")
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "--profile", "default", "config", "show"]),
+    );
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let shown = json_value(&shown.stdout);
+    assert_eq!(shown["profile"], "default");
+    assert_eq!(shown["url"], "https://willc.pro");
+    assert_eq!(shown["url_source"], "default");
+
+    // --url still overrides the selected profile's stored origin.
+    let shown = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_TOKEN", TOKEN)
+            .args([
+                "--json",
+                "--profile",
+                "local",
+                "--url",
+                "https://override.example",
+                "config",
+                "show",
+            ]),
+    );
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let shown = json_value(&shown.stdout);
+    assert_eq!(shown["profile"], "local");
+    assert_eq!(shown["url"], "https://override.example");
+    assert_eq!(shown["url_source"], "flag");
+
+    let plain = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--output", "plain", "--profile", "local", "config", "show"]),
+    );
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert!(plain.stdout.contains("profile=local"), "{}", plain.stdout);
+}
+
+#[test]
+fn named_profile_unset_preserves_the_default_url_and_unknown_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "url = \"https://links.example\"\nnote = \"keep\"\n\n[profiles.local]\nurl = \"http://127.0.0.1:8080\"\nextra = \"keep-local\"\n",
+    )
+    .unwrap();
+
+    let unset = execute(command().env("WINKS_CONFIG", &path).args([
+        "--json",
+        "--profile",
+        "local",
+        "config",
+        "unset",
+        "url",
+    ]));
+    assert_eq!(unset.code, 0, "{}", unset.stderr);
+    let unset = json_value(&unset.stdout);
+    assert_eq!(unset["removed"], true);
+    assert_eq!(unset["profile"], "local");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("https://links.example"), "{text}");
+    assert!(text.contains("note = \"keep\""), "{text}");
+    assert!(text.contains("extra = \"keep-local\""), "{text}");
+    assert!(!text.contains("127.0.0.1"), "{text}");
+
+    // Default profile still resolves its own top-level url.
+    let shown = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "config", "show"]),
+    );
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let shown = json_value(&shown.stdout);
+    assert_eq!(shown["url"], "https://links.example");
+    assert_eq!(shown["url_source"], "config");
+
+    // The named profile now has no stored url, so it falls back to the
+    // built-in default origin rather than inheriting the default url.
+    let shown = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "--profile", "local", "config", "show"]),
+    );
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let shown = json_value(&shown.stdout);
+    assert_eq!(shown["profile"], "local");
+    assert_eq!(shown["url"], "https://willc.pro");
+    assert_eq!(shown["url_source"], "default");
+
+    let unset = execute(command().env("WINKS_CONFIG", &path).args([
+        "--json",
+        "--profile",
+        "local",
+        "config",
+        "unset",
+        "url",
+    ]));
+    assert_eq!(unset.code, 0, "{}", unset.stderr);
+    assert_eq!(json_value(&unset.stdout)["removed"], false);
+}
+
+#[test]
+fn bad_profile_names_are_validation_errors_and_an_empty_env_means_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    let flag = execute(command().env("WINKS_CONFIG", &path).args([
+        "--json",
+        "--profile",
+        "bad name",
+        "config",
+        "show",
+    ]));
+    assert_eq!(flag.code, 3, "{}", flag.stderr);
+    assert!(flag.stdout.is_empty(), "{}", flag.stdout);
+    assert_eq!(json_value(&flag.stderr)["code"], "validation");
+
+    let env = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_PROFILE", "bad/name")
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "config", "show"]),
+    );
+    assert_eq!(env.code, 3, "{}", env.stderr);
+    assert_eq!(json_value(&env.stderr)["code"], "validation");
+
+    let empty = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_PROFILE", "")
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "config", "show"]),
+    );
+    assert_eq!(empty.code, 0, "{}", empty.stderr);
+    assert_eq!(json_value(&empty.stdout)["profile"], "default");
+}
+
+#[test]
+fn auth_commands_use_the_selected_profile_and_env_or_stdin_still_win() {
+    // With the keychain disabled, login/logout for a named profile reach
+    // the (disabled) keychain store for that profile and exit 9, exactly
+    // like the default profile. The per-profile account itself is covered
+    // by the keychain unit test; the real keychain is never touched here.
+    let mut login = command();
+    login.args([
+        "--token-stdin",
+        "--profile",
+        "local",
+        "--json",
+        "auth",
+        "login",
+    ]);
+    login.write_stdin(format!("{TOKEN}\n"));
+    let login = execute(&mut login);
+    assert_eq!(login.code, 9, "{}", login.stderr);
+    assert_eq!(json_value(&login.stderr)["code"], "unavailable");
+
+    let logout = execute(command().args(["--json", "--profile", "local", "auth", "logout"]));
+    assert_eq!(logout.code, 9, "{}", logout.stderr);
+    assert_eq!(json_value(&logout.stderr)["code"], "unavailable");
+
+    // WINKS_TOKEN wins for this invocation under a named profile.
+    let status = execute(
+        command()
+            .env("WINKS_PROFILE", "local")
+            .env("WINKS_TOKEN", TOKEN)
+            .args(["--json", "auth", "status"]),
+    );
+    assert_eq!(status.code, 0, "{}", status.stderr);
+    let status = json_value(&status.stdout);
+    assert_eq!(status["profile"], "local");
+    assert_eq!(status["token_present"], true);
+    assert_eq!(status["token_source"], "env");
+
+    // --token-stdin also wins and skips the keychain.
+    let mut stdin_status = command();
+    stdin_status
+        .env("WINKS_PROFILE", "local")
+        .args(["--token-stdin", "--json", "auth", "status"]);
+    stdin_status.write_stdin(format!("{TOKEN}\n"));
+    let stdin_status = execute(&mut stdin_status);
+    assert_eq!(stdin_status.code, 0, "{}", stdin_status.stderr);
+    let stdin_status = json_value(&stdin_status.stdout);
+    assert_eq!(stdin_status["profile"], "local");
+    assert_eq!(stdin_status["token_present"], true);
+    assert_eq!(stdin_status["token_source"], "stdin");
+}
+
+#[tokio::test]
+async fn named_profile_url_is_used_for_api_calls() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/docs",
+            "slug": "docs"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(docs()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        format!("[profiles.local]\nurl = \"{}\"\n", server.uri()),
+    )
+    .unwrap();
+    // No WINKS_URL: the origin must come from the named profile, and the
+    // env token presents this invocation's credential.
+    let created = execute(
+        command()
+            .env("WINKS_CONFIG", &path)
+            .env("WINKS_TOKEN", TOKEN)
+            .args([
+                "--json",
+                "--profile",
+                "local",
+                "create",
+                "https://example.com/docs",
+                "--slug",
+                "docs",
+            ]),
+    );
+    assert_eq!(created.code, 0, "{}", created.stderr);
+    assert_eq!(json_value(&created.stdout)["link"]["slug"], "docs");
 }
 
 #[tokio::test]

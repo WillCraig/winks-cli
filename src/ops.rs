@@ -24,6 +24,7 @@ use crate::validate::{
 };
 
 pub struct App {
+    pub profile: String,
     pub base_url: String,
     pub url_source: &'static str,
     pub token: Option<String>,
@@ -352,6 +353,7 @@ pub fn status(app: &App, auth: bool) -> Result<Box<dyn View>, Error> {
         Ok(code) => code,
         Err(err) => {
             return Err(err.with_details(json!({
+                "profile": app.profile,
                 "url": app.base_url,
                 "url_source": app.url_source,
                 "token_present": app.token.is_some(),
@@ -369,6 +371,7 @@ pub fn status(app: &App, auth: bool) -> Result<Box<dyn View>, Error> {
         None
     };
     Ok(Box::new(StatusView {
+        profile: app.profile.clone(),
         url: app.base_url.clone(),
         url_source: app.url_source,
         token_present: app.token.is_some(),
@@ -385,6 +388,7 @@ fn prove_token(app: &App) -> Result<(), Error> {
         .and_then(|client| client.probe_auth())
         .map_err(|err| {
             err.with_details(json!({
+                "profile": app.profile,
                 "url": app.base_url,
                 "url_source": app.url_source,
                 "token_present": app.token.is_some(),
@@ -399,6 +403,7 @@ fn prove_token(app: &App) -> Result<(), Error> {
 
 pub fn auth_status(app: &App) -> Result<Box<dyn View>, Error> {
     Ok(Box::new(AuthStatusView {
+        profile: app.profile.clone(),
         url: app.base_url.clone(),
         url_source: app.url_source,
         token_present: app.token.is_some(),
@@ -408,18 +413,24 @@ pub fn auth_status(app: &App) -> Result<Box<dyn View>, Error> {
     }))
 }
 
-pub fn auth_login(token: &str) -> Result<Box<dyn View>, Error> {
-    keychain::set(token)?;
-    Ok(Box::new(AuthLoginView))
+pub fn auth_login(token: &str, profile: &str) -> Result<Box<dyn View>, Error> {
+    keychain::set_for_profile(profile, token)?;
+    Ok(Box::new(AuthLoginView {
+        profile: profile.to_string(),
+    }))
 }
 
-pub fn auth_logout() -> Result<Box<dyn View>, Error> {
-    let removed = keychain::delete()?;
-    Ok(Box::new(AuthLogoutView { removed }))
+pub fn auth_logout(profile: &str) -> Result<Box<dyn View>, Error> {
+    let removed = keychain::delete_for_profile(profile)?;
+    Ok(Box::new(AuthLogoutView {
+        removed,
+        profile: profile.to_string(),
+    }))
 }
 
 pub fn config_show(app: &App) -> Result<Box<dyn View>, Error> {
     Ok(Box::new(ConfigShowView {
+        profile: app.profile.clone(),
         url: app.base_url.clone(),
         url_source: app.url_source,
         config_path: app.config_path.clone(),
@@ -437,32 +448,39 @@ pub fn config_path(path: &str) -> Result<Box<dyn View>, Error> {
     }))
 }
 
-pub fn config_set(path: &Path, key: &str, value: &str) -> Result<Box<dyn View>, Error> {
+pub fn config_set(
+    path: &Path,
+    key: &str,
+    value: &str,
+    profile: &str,
+) -> Result<Box<dyn View>, Error> {
     if key != "url" {
         return Err(Error::usage("The only config key is `url`."));
     }
     let url = config::normalize_base_url(value)?;
-    config::write_file_url(path, Some(url.clone()))?;
+    config::write_profile_url(path, profile, Some(url.clone()))?;
     Ok(Box::new(ConfigWriteView {
         command_name: "config.set",
         config_path: path.display().to_string(),
+        profile: profile.to_string(),
         url: Some(url),
         removed: None,
     }))
 }
 
-pub fn config_unset(path: &Path, key: &str) -> Result<Box<dyn View>, Error> {
+pub fn config_unset(path: &Path, key: &str, profile: &str) -> Result<Box<dyn View>, Error> {
     if key != "url" {
         return Err(Error::usage("The only config key is `url`."));
     }
     let removed = if path.exists() {
-        config::write_file_url(path, None)?
+        config::write_profile_url(path, profile, None)?
     } else {
         false
     };
     Ok(Box::new(ConfigWriteView {
         command_name: "config.unset",
         config_path: path.display().to_string(),
+        profile: profile.to_string(),
         url: None,
         removed: Some(removed),
     }))
@@ -473,9 +491,10 @@ pub fn load_runtime_url(
     env_url: Option<&str>,
     path: &Path,
     read_file: bool,
+    profile: &str,
 ) -> Result<(ResolvedUrl, Option<String>), Error> {
     let file_url = if read_file {
-        config::read_file_url(path)?
+        config::read_profile_url(path, profile)?
     } else {
         None
     };
