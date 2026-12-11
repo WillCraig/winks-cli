@@ -986,6 +986,7 @@ impl UpgradeView {
 }
 
 pub struct StatusView {
+    pub profile: String,
     pub url: String,
     pub url_source: &'static str,
     pub token_present: bool,
@@ -1003,6 +1004,7 @@ impl View for StatusView {
     }
     fn json_body(&self) -> Value {
         let mut value = object([
+            ("profile", Value::String(self.profile.clone())),
             ("url", Value::String(self.url.clone())),
             ("url_source", Value::String(self.url_source.to_string())),
             ("token_present", Value::Bool(self.token_present)),
@@ -1033,6 +1035,7 @@ impl View for StatusView {
 impl StatusView {
     fn rows(&self) -> Vec<(String, String)> {
         let mut rows = vec![
+            ("profile".into(), self.profile.clone()),
             ("url".into(), self.url.clone()),
             ("url_source".into(), self.url_source.to_string()),
             ("token_present".into(), self.token_present.to_string()),
@@ -1056,6 +1059,7 @@ impl StatusView {
 }
 
 pub struct AuthStatusView {
+    pub profile: String,
     pub url: String,
     pub url_source: &'static str,
     pub token_present: bool,
@@ -1070,6 +1074,7 @@ impl View for AuthStatusView {
     }
     fn json_body(&self) -> Value {
         object([
+            ("profile", Value::String(self.profile.clone())),
             ("url", Value::String(self.url.clone())),
             ("url_source", Value::String(self.url_source.to_string())),
             ("token_present", Value::Bool(self.token_present)),
@@ -1092,6 +1097,7 @@ impl View for AuthStatusView {
 impl AuthStatusView {
     fn rows(&self) -> Vec<(String, String)> {
         vec![
+            ("profile".into(), self.profile.clone()),
             ("url".into(), self.url.clone()),
             ("url_source".into(), self.url_source.to_string()),
             ("token_present".into(), self.token_present.to_string()),
@@ -1108,7 +1114,9 @@ impl AuthStatusView {
     }
 }
 
-pub struct AuthLoginView;
+pub struct AuthLoginView {
+    pub profile: String,
+}
 
 impl View for AuthLoginView {
     fn command(&self) -> &'static str {
@@ -1116,23 +1124,39 @@ impl View for AuthLoginView {
     }
     fn json_body(&self) -> Value {
         object([
+            ("profile", Value::String(self.profile.clone())),
             ("stored", Value::Bool(true)),
             ("token_source", Value::String("keychain".into())),
         ])
     }
     fn plain(&self) -> String {
-        rows_plain(&[
-            ("stored".into(), "true".into()),
-            ("token_source".into(), "keychain".into()),
-        ])
+        rows_plain(&self.rows())
     }
     fn table(&self) -> String {
-        "Stored the admin token in the OS keychain.".into()
+        if self.profile == crate::config::DEFAULT_PROFILE {
+            "Stored the admin token in the OS keychain.".into()
+        } else {
+            format!(
+                "Stored the admin token in the OS keychain for profile '{}'.",
+                self.profile
+            )
+        }
+    }
+}
+
+impl AuthLoginView {
+    fn rows(&self) -> Vec<(String, String)> {
+        vec![
+            ("profile".into(), self.profile.clone()),
+            ("stored".into(), "true".into()),
+            ("token_source".into(), "keychain".into()),
+        ]
     }
 }
 
 pub struct AuthLogoutView {
     pub removed: bool,
+    pub profile: String,
 }
 
 impl View for AuthLogoutView {
@@ -1140,21 +1164,40 @@ impl View for AuthLogoutView {
         "auth.logout"
     }
     fn json_body(&self) -> Value {
-        object([("removed", Value::Bool(self.removed))])
+        object([
+            ("profile", Value::String(self.profile.clone())),
+            ("removed", Value::Bool(self.removed)),
+        ])
     }
     fn plain(&self) -> String {
-        rows_plain(&[("removed".into(), self.removed.to_string())])
+        rows_plain(&[
+            ("profile".into(), self.profile.clone()),
+            ("removed".into(), self.removed.to_string()),
+        ])
     }
     fn table(&self) -> String {
-        if self.removed {
-            "Removed the admin token from the OS keychain.".into()
+        if self.profile == crate::config::DEFAULT_PROFILE {
+            if self.removed {
+                "Removed the admin token from the OS keychain.".into()
+            } else {
+                "No admin token was stored in the OS keychain.".into()
+            }
+        } else if self.removed {
+            format!(
+                "Removed the admin token from the OS keychain for profile '{}'.",
+                self.profile
+            )
         } else {
-            "No admin token was stored in the OS keychain.".into()
+            format!(
+                "No admin token was stored in the OS keychain for profile '{}'.",
+                self.profile
+            )
         }
     }
 }
 
 pub struct ConfigShowView {
+    pub profile: String,
     pub url: String,
     pub url_source: &'static str,
     pub config_path: String,
@@ -1171,6 +1214,7 @@ impl View for ConfigShowView {
     }
     fn json_body(&self) -> Value {
         object([
+            ("profile", Value::String(self.profile.clone())),
             ("url", Value::String(self.url.clone())),
             ("url_source", Value::String(self.url_source.to_string())),
             ("config_path", Value::String(self.config_path.clone())),
@@ -1195,6 +1239,7 @@ impl View for ConfigShowView {
 impl ConfigShowView {
     fn rows(&self) -> Vec<(String, String)> {
         let mut rows = vec![
+            ("profile".into(), self.profile.clone()),
             ("url".into(), self.url.clone()),
             ("url_source".into(), self.url_source.to_string()),
             ("config_path".into(), self.config_path.clone()),
@@ -1241,6 +1286,7 @@ impl View for ConfigPathView {
 pub struct ConfigWriteView {
     pub command_name: &'static str,
     pub config_path: String,
+    pub profile: String,
     pub url: Option<String>,
     pub removed: Option<bool>,
 }
@@ -1252,6 +1298,7 @@ impl View for ConfigWriteView {
     fn json_body(&self) -> Value {
         object([
             ("config_path", Value::String(self.config_path.clone())),
+            ("profile", Value::String(self.profile.clone())),
             ("url", optional_string(self.url.as_deref())),
             (
                 "removed",
@@ -1272,7 +1319,10 @@ impl View for ConfigWriteView {
 
 impl ConfigWriteView {
     fn rows(&self) -> Vec<(String, String)> {
-        let mut rows = vec![("config_path".into(), self.config_path.clone())];
+        let mut rows = vec![
+            ("config_path".into(), self.config_path.clone()),
+            ("profile".into(), self.profile.clone()),
+        ];
         if let Some(url) = &self.url {
             rows.push(("url".into(), url.clone()));
         }

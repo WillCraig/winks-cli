@@ -164,7 +164,7 @@ The token is never accepted as a flag, so it does not appear in the process list
 | --- | --- |
 | `--token-stdin` | Highest. One raw token line, without a `Bearer ` prefix. |
 | `WINKS_TOKEN` | An empty value is an error and does not fall through. |
-| OS keychain | Service `winks-admin-token`, account `winks`. |
+| OS keychain | Service `winks-admin-token`; account `winks` for the default profile, `winks-<profile>` for a named profile. |
 
 ```sh
 printf '%s\n' "$WINKS_TOKEN" | winks auth login --token-stdin
@@ -175,6 +175,21 @@ winks auth logout
 `auth status` reports `token_present` and `token_source` (`stdin`, `env`, `keychain`, or `none`). It does not print the token.
 
 macOS uses Keychain. Linux uses the Secret Service (the release binary links libdbus statically; a secret-service daemon still has to be running). `WINKS_TOKEN` works with no keychain. Set `WINKS_DISABLE_KEYCHAIN=1` in CI so the process does not touch the OS keychain.
+
+### Profiles
+
+One stored token and one configured origin means switching between production and a local server overwrites both. Named profiles keep them apart: `--profile NAME` or `WINKS_PROFILE` (the flag wins) selects a profile, and with neither the profile is `default`.
+
+```sh
+winks --profile local config set url http://127.0.0.1:8080
+winks --profile local auth login
+winks --profile local list
+WINKS_PROFILE=local winks list
+```
+
+The config file stores only each profile's origin. The default profile keeps the top-level `url` key, so existing config files are unchanged; a named profile's origin is `[profiles.<name>] url`. A named profile with no stored url falls back to `--url`, `WINKS_URL`, then `https://willc.pro` — it never inherits the default profile's url, so a local profile cannot silently talk to production. `config set url` and `config unset url` act on the selected profile.
+
+The token stays in the keychain under an account derived from the profile name: `winks` for `default` (existing installs keep working), `winks-local` for `local`, and so on, all under service `winks-admin-token`. `auth login`, `auth logout`, and `auth status` affect the selected profile, and keychain token reads use that profile's account. `--token-stdin` and `WINKS_TOKEN` still win for that invocation and skip the keychain. Profile names are 1-64 letters, digits, `-`, or `_`. `config show` reports the selected name as `profile`, as do `status`, `auth.status`, `auth.login`, `auth.logout`, `config.set`, and `config.unset`.
 
 Server URL, highest first: `--url`, `WINKS_URL`, the `url` key in the config file, then `https://willc.pro`. The value is an `http` or `https` origin with no userinfo, path, query, or fragment. A trailing slash is removed.
 
@@ -195,7 +210,7 @@ The CLI does not create tokens, and it calls no login or token-issuing endpoint:
 
 On a [winks-LTS](https://github.com/WillCraig/winks-LTS) server it is the `WILLINKS_ADMIN_TOKEN` environment variable: the server setup generates one value (locally with `openssl rand -hex 32`; the production bootstrap generates it and prints it once) and the server operator keeps it in the server's environment file. See [Run locally](https://github.com/WillCraig/winks-LTS#run-locally) and the deployment notes in that repo. To use this CLI against a server you do not operate, the operator has to give you that value through a private channel.
 
-Once you have it, hand it to the CLI exactly once, in a way that does not put it on a command line: type it at the hidden `winks auth login` prompt, or pipe it in from a variable with `--token-stdin` as above. From then on the keychain copy (service `winks-admin-token`, account `winks`) is what authenticated commands use, unless `WINKS_TOKEN` or `--token-stdin` overrides it for an invocation.
+Once you have it, hand it to the CLI exactly once, in a way that does not put it on a command line: type it at the hidden `winks auth login` prompt, or pipe it in from a variable with `--token-stdin` as above. From then on the keychain copy (service `winks-admin-token`, account `winks` for the default profile or `winks-<profile>` for a named one) is what authenticated commands use, unless `WINKS_TOKEN` or `--token-stdin` overrides it for an invocation.
 
 For a local server started per the winks-LTS README, the same exported value works for both sides:
 
@@ -219,7 +234,7 @@ Nothing on the CLI side detects a rotation in advance, and there is no overlap w
   winks status --auth # confirm the new token is accepted
   ```
 
-  Or non-interactively: `printf '%s\n' "$WINKS_TOKEN" | winks auth login --token-stdin`, with `$WINKS_TOKEN` holding the new value.
+  Or non-interactively: `printf '%s\n' "$WINKS_TOKEN" | winks auth login --token-stdin`, with `$WINKS_TOKEN` holding the new value. With profiles, `auth login` (and `auth logout`) affect only the selected profile, so repeat it per profile whose server token rotated.
 - Where the CLI runs without a keychain, update the `WINKS_TOKEN` value where it actually lives instead: the CI secret, the systemd `EnvironmentFile=`, or the `0600` env file described under [Headless Linux servers](#headless-linux-servers).
 - `winks auth logout` only deletes the local keychain copy. It does not revoke or change the server token, so logging out everywhere is not a substitute for rotating on the server if the token leaked.
 
@@ -260,7 +275,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks health` | `GET /health`. Liveness only. |
 | `winks status [--auth]` | Resolved URL, token source, and health. `--auth` also proves the token. |
 | `winks auth login\|logout\|status` | Keychain token. |
-| `winks config show\|path\|set\|unset` | Config file. The only key is `url`. |
+| `winks config show\|path\|set\|unset` | Config file. The only key is `url`, per selected profile. |
 | `winks skill` | Print the bundled agent skill. |
 | `winks completions bash\|zsh\|fish\|powershell\|elvish` | Print a completion script. |
 | `winks upgrade` | Replace an `install.sh` binary with a checked GitHub Release. |
@@ -277,7 +292,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 
 `--expires TIMESTAMP` sets `expiresAt`. The create endpoint does not store that field, so `winks create --expires` POSTs the link and then PATCHes `{ "expiresAt" }` with the id from the response. The printed link is the PATCH response. `winks update LINK --expires TIMESTAMP` sends only the deadline; add a destination to change both. `--clear-expires` sends `expiresAt: null`. The timestamp is RFC3339 with whole seconds and `Z` or a numeric offset. A bad value is exit 3, `Invalid expiresAt.`, and makes no request. When the stored time is no longer in the future, the redirect is a 404 and does not count a click. The slug and click count stay. The CLI does not delete a link to fake expiry. `list` prints `expiresAt`, including null when the server omits it.
 
-Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--non-interactive`, `-y`/`--yes`, `--dry-run`, `--retries N` (0–8, default 0), `--timeout SECS` (1–300, default 20), `--url`, `--token-stdin`.
+Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--non-interactive`, `-y`/`--yes`, `--dry-run`, `--retries N` (0–8, default 0), `--timeout SECS` (1–300, default 20), `--url`, `--profile NAME` (or `WINKS_PROFILE`), `--token-stdin`.
 
 `get`, `stats`, `qr`, `copy`, and `resolve` do not count a click. `open` does. `resolve` loads the link, then sends `HEAD` to `link.shortURL` with no bearer token and without following redirects. It prints the HTTP status and `Location`. `--dry-run` returns the link and performs no HEAD. A missing `Location`, or any status other than 302, is exit 8 and puts `status`, `location`, and `link` in `details`. Public QR and health requests do not send the token. `qr UUID` looks up the link first and needs the token. `qr LINK --terminal` prints a Unicode QR of `link.shortURL` (medium error correction, four-module border) and does not download the server SVG, so it needs the token too. `copy` tries the desktop clipboard and, when stdout is a terminal, also emits an OSC 52 sequence. A missing desktop tool with stdout redirected stays exit 9. Redirects are not followed, so `--url` must be the final `https` origin.
 

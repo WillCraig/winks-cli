@@ -161,7 +161,7 @@ Either give `import` a `--header`/column-mapping reader or accept the seven-colu
 
 Why: the skill already calls list JSON "the file import reads back"; the plain form is the one people can open in a spreadsheet.
 
-Tracked elsewhere, not repeated here: named profiles ([#17](https://github.com/WillCraig/winks-cli/issues/17)), fetch-by-slug ([#30](https://github.com/WillCraig/winks-cli/issues/30)), and in-place slug rename ([#31](https://github.com/WillCraig/winks-cli/issues/31)).
+Tracked elsewhere, not repeated here: fetch-by-slug ([#30](https://github.com/WillCraig/winks-cli/issues/30)), and in-place slug rename ([#31](https://github.com/WillCraig/winks-cli/issues/31)).
 
 ## Later
 
