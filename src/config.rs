@@ -46,6 +46,11 @@ pub fn read_file_url(path: &Path) -> Result<Option<String>, Error> {
     }
 }
 
+/// Writes or removes the `url` key, returning whether that key changed:
+/// `true` when a new/different value was set or an existing key was removed,
+/// `false` when the requested value was already in effect (including removing
+/// an absent key). Callers such as `config unset` report this as `removed`,
+/// so it must reflect the key itself, not unrelated file contents.
 pub fn write_file_url(path: &Path, url: Option<String>) -> Result<bool, Error> {
     let mut value = if path.exists() {
         let text = fs::read_to_string(path).map_err(Error::io)?;
@@ -61,11 +66,19 @@ pub fn write_file_url(path: &Path, url: Option<String>) -> Result<bool, Error> {
             path.display()
         )));
     };
+    let previous = table.get("url").cloned();
     match url {
         Some(url) => {
-            table.insert("url".into(), toml::Value::String(url));
+            let new_value = toml::Value::String(url);
+            if previous.as_ref() == Some(&new_value) {
+                return Ok(false);
+            }
+            table.insert("url".into(), new_value);
         }
         None => {
+            if previous.is_none() {
+                return Ok(false);
+            }
             table.remove("url");
         }
     }
@@ -274,5 +287,21 @@ mod tests {
         fs::write(&path, "url = \"https://links.example\"\n").unwrap();
         assert!(write_file_url(&path, None).unwrap());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn removing_absent_url_reports_false_and_preserves_unrelated_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Only unrelated keys: `config unset url` must report removed: false.
+        fs::write(&path, "note = \"keep\"\n").unwrap();
+        assert!(!write_file_url(&path, None).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "note = \"keep\"\n");
+
+        // A present key reports true, and removing it again reports false.
+        assert!(write_file_url(&path, Some("https://links.example".into())).unwrap());
+        assert!(write_file_url(&path, None).unwrap());
+        assert!(!write_file_url(&path, None).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "note = \"keep\"\n");
     }
 }
