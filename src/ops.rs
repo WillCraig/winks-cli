@@ -118,13 +118,17 @@ pub fn update(
     app: &App,
     name: &str,
     target: Option<&str>,
+    slug: Option<&str>,
     expires: Option<&str>,
     clear_expires: bool,
 ) -> Result<Box<dyn View>, Error> {
-    if target.is_none() && expires.is_none() && !clear_expires {
+    if target.is_none() && slug.is_none() && expires.is_none() && !clear_expires {
         return Err(Error::usage(
-            "Pass a destination, `--expires`, or `--clear-expires`.",
+            "Pass a destination, `--slug`, `--expires`, or `--clear-expires`.",
         ));
+    }
+    if let Some(slug) = slug {
+        validate_slug(slug)?;
     }
     if let Some(target) = target {
         validate_target_url(target)?;
@@ -134,7 +138,7 @@ pub fn update(
     let request = RequestPreview {
         method: "PATCH",
         path: format!("/api/links/{}", current.id),
-        body: patch_body(target, expires.as_deref(), clear_expires),
+        body: patch_body(target, slug, expires.as_deref(), clear_expires),
     };
     if app.dry_run {
         return Ok(Box::new(UpdateView {
@@ -143,11 +147,34 @@ pub fn update(
             request: Some(request),
         }));
     }
-    let link = authed(app)?.update(&current.id, request.body.clone())?;
+    let link = match authed(app)?.update(&current.id, request.body.clone()) {
+        Ok(link) => link,
+        Err(err) if err.code == "conflict" => return Err(attach_slug(err, slug)),
+        Err(err) => return Err(err),
+    };
+    if let Some(requested) = slug {
+        if link.slug != requested {
+            return Err(slug_not_renamed(link, requested));
+        }
+    }
     Ok(Box::new(UpdateView {
         dry_run: false,
         link,
         request: None,
+    }))
+}
+
+fn slug_not_renamed(link: Link, requested: &str) -> Error {
+    let link_value = serde_json::to_value(&link).unwrap_or(serde_json::Value::Null);
+    Error::server(format!(
+        "The server did not rename the slug to '{requested}': it returned '{}'. \
+         This server version does not support renaming a slug with PATCH, so the slug was not changed.",
+        link.slug
+    ))
+    .with_details(json!({
+        "slug": link.slug,
+        "requested_slug": requested,
+        "link": link_value,
     }))
 }
 
@@ -560,12 +587,16 @@ fn unknown_deadline(expires: &str) -> RequestPreview {
 
 fn patch_body(
     target: Option<&str>,
+    slug: Option<&str>,
     expires: Option<&str>,
     clear_expires: bool,
 ) -> serde_json::Value {
     let mut body = serde_json::Map::new();
     if let Some(target) = target {
         body.insert("targetURL".into(), json!(target));
+    }
+    if let Some(slug) = slug {
+        body.insert("slug".into(), json!(slug));
     }
     if let Some(expires) = expires {
         body.insert("expiresAt".into(), json!(expires));

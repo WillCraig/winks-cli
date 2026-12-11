@@ -20,7 +20,7 @@ Package version `0.1.0` (`Cargo.toml`). `schema_version` is `1`. Fourteen commit
 | `import FILE` | Each row of list JSON or a `slug`/`targetURL` TSV through the create path. Exits 5 when any row conflicted. |
 | `list` | `GET /api/links`, then filter, sort, and limit in the client. |
 | `get LINK` | One link by hyphenated UUID (`GET /api/links/:id`) or by exact slug (full list, then scan). |
-| `update LINK [TARGET] [--expires TS \| --clear-expires]` | `PATCH /api/links/:id`. Alias `edit`. |
+| `update LINK [TARGET] [--slug NEW] [--expires TS \| --clear-expires]` | `PATCH /api/links/:id`, including `slug` for an in-place rename. Alias `edit`. |
 | `delete LINK` | `DELETE /api/links/:id`. Prompts on a terminal; otherwise requires `--yes`. |
 | `stats [LINK]` | Click totals for one link or for every link, with the same click window as `list`. Alias `clicks`. |
 | `qr LINK [-o FILE] [--terminal]` | SVG from public `GET /qr/:slug`, or a Unicode QR of `shortURL` with `--terminal`. |
@@ -177,7 +177,7 @@ The server change to ask for, when the download becomes painful, is fetch-by-slu
 
 `PATCH` can change `targetURL`, `paused`, and `expiresAt`. It preserves id, slug, `createdAt`, and `clickCount`. A rename today is delete plus create: the slug becomes free, the count goes back to 0, and the id changes. Slug editing is a stated v1 non-goal. Tracked as [#31](https://github.com/WillCraig/winks-cli/issues/31).
 
-When the server can change a slug in place and keep the count, the CLI command is `winks update LINK --slug NEW`. It uses the same local reserved-slug check as create. Until that PATCH exists, `update` does not rename the slug.
+When the server can change a slug in place and keep the count, the CLI command is `winks update LINK --slug NEW`. It uses the same local reserved-slug check as create. The CLI side now sends `slug` in the PATCH and fails (exit 8) if the returned link still has the old slug, so an older server cannot silently swallow a rename. The rename only takes effect once winks-LTS accepts `slug` in PATCH, which its `FEATURES.md` still lists as a v1 non-goal; until then `update` by destination or deadline is unchanged.
 
 ### Watch a total after you share a link
 

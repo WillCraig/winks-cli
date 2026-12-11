@@ -250,7 +250,7 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 | `winks import FILE` | Create each row from list JSON or a slug/targetURL TSV. |
 | `winks list [--slug SUBSTR] [--target SUBSTR] [--min-clicks N] [--max-clicks N] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | List links. Filter, sort, and limit run in the client. |
 | `winks get LINK` | Fetch one link by UUID or slug. |
-| `winks update LINK [TARGET] [--expires TIMESTAMP \| --clear-expires]` | Change the destination, the deadline, or both. Alias: `edit`. |
+| `winks update LINK [TARGET] [--slug NEW] [--expires TIMESTAMP \| --clear-expires]` | Change the destination, the slug, the deadline, or a combination in one PATCH. Alias: `edit`. |
 | `winks delete LINK` | Delete a link. Requires `--yes` when it cannot prompt. |
 | `winks stats [LINK] [--min-clicks N] [--max-clicks N] [--sort created\|clicks\|slug\|target] [--order asc\|desc] [--limit N]` | Click counts. A link argument ignores the list filters. Alias: `clicks`. |
 | `winks qr LINK [-o FILE] [--terminal]` | SVG QR code of the short URL, or a Unicode QR with `--terminal`. |
@@ -276,6 +276,8 @@ For a systemd unit or cron job, point `EnvironmentFile=` at the same `0600` file
 `--idempotent` requires `--slug`. Create compares the stored `targetURL` with the destination after the server's normalization (percent-encoding and IDNA for a non-ASCII host; scheme case and ASCII host spelling stay as stored). When those forms are equal, create returns the stored link with `existed: true` and does not POST. A different destination is exit 5 and includes `existing_target_url`, `requested_target_url`, `existing_id`, and `existing_short_url`. The existing link stays in place. Self-loop checks stay on the server.
 
 `--expires TIMESTAMP` sets `expiresAt`. The create endpoint does not store that field, so `winks create --expires` POSTs the link and then PATCHes `{ "expiresAt" }` with the id from the response. The printed link is the PATCH response. `winks update LINK --expires TIMESTAMP` sends only the deadline; add a destination to change both. `--clear-expires` sends `expiresAt: null`. The timestamp is RFC3339 with whole seconds and `Z` or a numeric offset. A bad value is exit 3, `Invalid expiresAt.`, and makes no request. When the stored time is no longer in the future, the redirect is a 404 and does not count a click. The slug and click count stay. The CLI does not delete a link to fake expiry. `list` prints `expiresAt`, including null when the server omits it.
+
+`winks update LINK --slug NEW` renames a link in place: it sends `slug` in the same PATCH as any destination or deadline change, so the id, `createdAt`, and `clickCount` are preserved by the server instead of resetting as a delete plus create would. The new slug uses create's local check (reserved names first), and a bad one is exit 3 with no request. A slug already in use is exit 5 with `details.slug`. The server must accept `slug` in PATCH for the rename to happen; a server that ignores the field returns the old slug, and the CLI then exits 8 (`server`, "did not rename the slug") with `details.requested_slug`, `details.slug`, and `details.link` rather than claiming the rename worked.
 
 Global flags: `--json`, `--output json|table|plain|quiet`, `-q`/`--quiet`, `--non-interactive`, `-y`/`--yes`, `--dry-run`, `--retries N` (0–8, default 0), `--timeout SECS` (1–300, default 20), `--url`, `--token-stdin`.
 
