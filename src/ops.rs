@@ -29,6 +29,7 @@ pub struct App {
     pub token: Option<String>,
     pub token_source: &'static str,
     pub keychain_disabled: bool,
+    pub keychain_unavailable: bool,
     pub dry_run: bool,
     pub yes: bool,
     pub non_interactive: bool,
@@ -356,6 +357,7 @@ pub fn status(app: &App, auth: bool) -> Result<Box<dyn View>, Error> {
                 "token_present": app.token.is_some(),
                 "token_source": app.token_source,
                 "keychain_disabled": app.keychain_disabled,
+                "keychain_unavailable": app.keychain_unavailable,
                 "healthy": false,
             })));
         }
@@ -372,6 +374,7 @@ pub fn status(app: &App, auth: bool) -> Result<Box<dyn View>, Error> {
         token_present: app.token.is_some(),
         token_source: app.token_source,
         keychain_disabled: app.keychain_disabled,
+        keychain_unavailable: app.keychain_unavailable,
         status: code,
         authorized,
     }))
@@ -387,6 +390,7 @@ fn prove_token(app: &App) -> Result<(), Error> {
                 "token_present": app.token.is_some(),
                 "token_source": app.token_source,
                 "keychain_disabled": app.keychain_disabled,
+                "keychain_unavailable": app.keychain_unavailable,
                 "healthy": true,
                 "authorized": false,
             }))
@@ -400,6 +404,7 @@ pub fn auth_status(app: &App) -> Result<Box<dyn View>, Error> {
         token_present: app.token.is_some(),
         token_source: app.token_source,
         keychain_disabled: app.keychain_disabled,
+        keychain_unavailable: app.keychain_unavailable,
     }))
 }
 
@@ -422,6 +427,7 @@ pub fn config_show(app: &App) -> Result<Box<dyn View>, Error> {
         token_present: app.token.is_some(),
         token_source: app.token_source,
         keychain_disabled: app.keychain_disabled,
+        keychain_unavailable: app.keychain_unavailable,
     }))
 }
 

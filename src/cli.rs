@@ -443,6 +443,7 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
         token: token.value().map(str::to_string),
         token_source: token.source.as_str(),
         keychain_disabled: disabled_from_env(),
+        keychain_unavailable: token.keychain_unavailable,
         dry_run: cli.dry_run,
         yes: cli.yes,
         non_interactive: cli.non_interactive,

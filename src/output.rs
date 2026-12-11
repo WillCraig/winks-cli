@@ -991,6 +991,7 @@ pub struct StatusView {
     pub token_present: bool,
     pub token_source: &'static str,
     pub keychain_disabled: bool,
+    pub keychain_unavailable: bool,
     pub status: u16,
     /// Set only by `status --auth`. Absent on a plain status check.
     pub authorized: Option<bool>,
@@ -1007,6 +1008,10 @@ impl View for StatusView {
             ("token_present", Value::Bool(self.token_present)),
             ("token_source", Value::String(self.token_source.to_string())),
             ("keychain_disabled", Value::Bool(self.keychain_disabled)),
+            (
+                "keychain_unavailable",
+                Value::Bool(self.keychain_unavailable),
+            ),
             ("healthy", Value::Bool(true)),
             ("status", Value::from(self.status)),
         ]);
@@ -1036,6 +1041,10 @@ impl StatusView {
                 "keychain_disabled".into(),
                 self.keychain_disabled.to_string(),
             ),
+            (
+                "keychain_unavailable".into(),
+                self.keychain_unavailable.to_string(),
+            ),
             ("healthy".into(), "true".into()),
             ("status".into(), self.status.to_string()),
         ];
@@ -1052,6 +1061,7 @@ pub struct AuthStatusView {
     pub token_present: bool,
     pub token_source: &'static str,
     pub keychain_disabled: bool,
+    pub keychain_unavailable: bool,
 }
 
 impl View for AuthStatusView {
@@ -1065,6 +1075,10 @@ impl View for AuthStatusView {
             ("token_present", Value::Bool(self.token_present)),
             ("token_source", Value::String(self.token_source.to_string())),
             ("keychain_disabled", Value::Bool(self.keychain_disabled)),
+            (
+                "keychain_unavailable",
+                Value::Bool(self.keychain_unavailable),
+            ),
         ])
     }
     fn plain(&self) -> String {
@@ -1085,6 +1099,10 @@ impl AuthStatusView {
             (
                 "keychain_disabled".into(),
                 self.keychain_disabled.to_string(),
+            ),
+            (
+                "keychain_unavailable".into(),
+                self.keychain_unavailable.to_string(),
             ),
         ]
     }
@@ -1144,6 +1162,7 @@ pub struct ConfigShowView {
     pub token_present: bool,
     pub token_source: &'static str,
     pub keychain_disabled: bool,
+    pub keychain_unavailable: bool,
 }
 
 impl View for ConfigShowView {
@@ -1159,6 +1178,10 @@ impl View for ConfigShowView {
             ("token_present", Value::Bool(self.token_present)),
             ("token_source", Value::String(self.token_source.to_string())),
             ("keychain_disabled", Value::Bool(self.keychain_disabled)),
+            (
+                "keychain_unavailable",
+                Value::Bool(self.keychain_unavailable),
+            ),
         ])
     }
     fn plain(&self) -> String {
@@ -1184,6 +1207,10 @@ impl ConfigShowView {
         rows.push((
             "keychain_disabled".into(),
             self.keychain_disabled.to_string(),
+        ));
+        rows.push((
+            "keychain_unavailable".into(),
+            self.keychain_unavailable.to_string(),
         ));
         rows
     }
