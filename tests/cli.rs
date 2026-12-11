@@ -2006,6 +2006,105 @@ async fn import_stops_when_a_row_is_not_a_conflict() {
 }
 
 #[tokio::test]
+async fn import_downloads_the_link_list_once_for_a_three_row_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+    for (id, slug) in [
+        ("550E8400-E29B-41D4-A716-446655440020", "alpha"),
+        ("550E8400-E29B-41D4-A716-446655440021", "beta"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/api/links"))
+            .and(body_json(json!({
+                "targetURL": format!("https://example.com/{slug}"),
+                "slug": slug
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(link(
+                id,
+                slug,
+                &format!("https://example.com/{slug}"),
+                "2026-01-03T00:00:00Z",
+                0,
+            )))
+            .mount(&server)
+            .await;
+    }
+    let file = write_import(
+        "docs\thttps://example.com/docs\nalpha\thttps://example.com/alpha\nbeta\thttps://example.com/beta\n",
+    );
+    let imported =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["created"], 2);
+    assert_eq!(imported["existed"], 1);
+    assert_eq!(imported["conflicts"], 0);
+    assert_eq!(imported["rows"][0]["link"]["slug"], "docs");
+    assert_eq!(imported["rows"][0]["existed"], true);
+    let requests = server.received_requests().await.unwrap();
+    let lists = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "GET")
+        .count();
+    let posts = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .count();
+    assert_eq!(lists, 1, "one list download for the whole import");
+    assert_eq!(posts, 2);
+}
+
+#[tokio::test]
+async fn import_reuses_a_slug_created_earlier_in_the_same_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/alpha",
+            "slug": "alpha"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(link(
+            "550E8400-E29B-41D4-A716-446655440022",
+            "alpha",
+            "https://example.com/alpha",
+            "2026-01-03T00:00:00Z",
+            0,
+        )))
+        .mount(&server)
+        .await;
+    let file = write_import("alpha\thttps://example.com/alpha\nalpha\thttps://example.com/alpha\n");
+    let imported =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["created"], 1);
+    assert_eq!(imported["existed"], 1);
+    assert_eq!(imported["conflicts"], 0);
+    assert_eq!(imported["rows"][1]["existed"], true);
+    assert_eq!(imported["rows"][1]["link"]["slug"], "alpha");
+    let requests = server.received_requests().await.unwrap();
+    let lists = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "GET")
+        .count();
+    let posts = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .count();
+    assert_eq!(lists, 1, "one list download for the whole import");
+    assert_eq!(posts, 1);
+}
+
+#[tokio::test]
 async fn list_and_stats_honor_click_thresholds() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
