@@ -72,7 +72,7 @@ The client does not follow redirects. A 301 or 302 is an error. Point `WINKS_URL
 
 ```sh
 winks create TARGET [--slug SLUG] [--idempotent] [--expires TIMESTAMP]
-winks import FILE                 # list JSON or slug/targetURL TSV
+winks import FILE                 # list JSON, list plain TSV, or slug/targetURL TSV
 winks list [--slug SUBSTR] [--target SUBSTR] [--min-clicks N] [--max-clicks N] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
 winks get LINK
 winks update LINK [TARGET] [--expires TIMESTAMP | --clear-expires]   # alias: edit
@@ -265,7 +265,7 @@ Dry-run create without `--idempotent` makes no request. Dry-run update and delet
 
 ## Import
 
-`winks list --json` is the file `winks import` reads back. A TSV of `slug` and `targetURL` also works. The `slug\ttargetURL` header is optional. An empty slug lets the server generate one.
+`winks list --json` is the file `winks import` reads back. `winks list --output plain` also reads back: import skips its leading `total=`/`returned=` summary lines and picks `slug` and `targetURL` out of its seven-column TSV header (`id`, `slug`, `targetURL`, `shortURL`, `createdAt`, `clickCount`, `expiresAt`) by column name, ignoring the other columns. A TSV header naming both `slug` and `targetURL` in any position works the same way, and data rows must then have as many tab-separated columns as the header. With no header, a two-column `slug`/`targetURL` TSV is still accepted positionally, as before. An empty slug lets the server generate one.
 
 Each row uses the create path. A row with a slug is idempotent, so it uses the same destination comparison as `winks create --idempotent`. `--dry-run` prints the POST a new row would send and performs no POST. An existing idempotent row still reads the list.
 

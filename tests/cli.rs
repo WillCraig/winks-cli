@@ -1678,6 +1678,93 @@ async fn import_tsv_can_omit_the_slug() {
 }
 
 #[tokio::test]
+async fn plain_list_output_round_trips_into_import() {
+    // Source server: the two links the plain export is taken from.
+    let source = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "links": [
+                docs(),
+                link(
+                    "550E8400-E29B-41D4-A716-446655440001",
+                    "alpha",
+                    "https://example.com/alpha",
+                    "2026-01-03T00:00:00Z",
+                    3,
+                ),
+            ]
+        })))
+        .mount(&source)
+        .await;
+    let listed = execute(authed(&source.uri()).args(["--output", "plain", "list"]));
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    assert!(
+        listed
+            .stdout
+            .starts_with("total=2\nreturned=2\nid\tslug\ttargetURL\t"),
+        "{}",
+        listed.stdout
+    );
+
+    // Destination server: empty, so every imported row is created.
+    let dest = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .mount(&dest)
+        .await;
+    for (id, slug) in [
+        ("550E8400-E29B-41D4-A716-446655440000", "docs"),
+        ("550E8400-E29B-41D4-A716-446655440001", "alpha"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/api/links"))
+            .and(body_json(json!({
+                "targetURL": format!("https://example.com/{slug}"),
+                "slug": slug
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(link(
+                id,
+                slug,
+                &format!("https://example.com/{slug}"),
+                "2026-01-04T00:00:00Z",
+                0,
+            )))
+            .expect(1)
+            .mount(&dest)
+            .await;
+    }
+    let file = write_import(&listed.stdout);
+    let imported =
+        execute(authed(&dest.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["created"], 2);
+    assert_eq!(imported["conflicts"], 0);
+    // List order is the server's order (newest first), so compare as a set.
+    let mut rows: Vec<(String, String)> = imported["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["slug"].as_str().unwrap().to_string(),
+                row["targetURL"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            ("alpha".to_string(), "https://example.com/alpha".to_string()),
+            ("docs".to_string(), "https://example.com/docs".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn import_conflict_continues_and_exits_5() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

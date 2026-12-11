@@ -79,38 +79,96 @@ fn parse_link_value(index: usize, value: &Value) -> Result<ImportSource, Error> 
     Ok(ImportSource { slug, target_url })
 }
 
+/// Column positions picked out of a header line (`slug_idx`, `target_idx`,
+/// and the header's column count, which data rows must match).
+struct HeaderColumns {
+    slug: usize,
+    target_url: usize,
+    count: usize,
+}
+
 fn parse_tsv(text: &str) -> Result<Vec<ImportSource>, Error> {
     let mut rows = Vec::new();
-    let mut saw_header = false;
+    let mut header: Option<HeaderColumns> = None;
+    let mut saw_first_line = false;
     for (offset, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        if !saw_header {
-            saw_header = true;
-            if is_header(line) {
+        // `list --output plain` starts with `total=`/`returned=` summary
+        // lines (and `stats` plain adds `total_clicks=`/`matched=`) before
+        // its TSV header; skip them so that output feeds straight back in.
+        if !saw_first_line && is_summary_line(line) {
+            continue;
+        }
+        if !saw_first_line {
+            saw_first_line = true;
+            if let Some(columns) = header_columns(line)? {
+                header = Some(columns);
                 continue;
             }
         }
-        rows.push(parse_tsv_line(offset + 1, line)?);
+        rows.push(parse_tsv_line(offset + 1, line, header.as_ref())?);
     }
     Ok(rows)
 }
 
-fn is_header(line: &str) -> bool {
-    let columns: Vec<&str> = line.split('\t').collect();
-    columns.len() == 2 && columns[0].trim() == "slug" && columns[1].trim() == "targetURL"
+fn is_summary_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    ["total=", "returned=", "total_clicks=", "matched="]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
 }
 
-fn parse_tsv_line(line_number: usize, line: &str) -> Result<ImportSource, Error> {
-    let columns: Vec<&str> = line.split('\t').collect();
-    if columns.len() != 2 {
-        return Err(Error::validation(format!(
-            "Import line {line_number} must be slug and targetURL separated by a tab."
-        )));
+/// A header names both `slug` and `targetURL` somewhere in its columns, in
+/// any position, so the seven-column plain list output works as well as the
+/// two-column form. A first line naming only one of them is a malformed
+/// header, not a data row.
+fn header_columns(line: &str) -> Result<Option<HeaderColumns>, Error> {
+    let columns: Vec<&str> = line.split('\t').map(str::trim).collect();
+    let slug = columns.iter().position(|column| *column == "slug");
+    let target_url = columns.iter().position(|column| *column == "targetURL");
+    match (slug, target_url) {
+        (Some(slug), Some(target_url)) => Ok(Some(HeaderColumns {
+            slug,
+            target_url,
+            count: columns.len(),
+        })),
+        (None, None) => Ok(None),
+        _ => Err(Error::validation(
+            "Import header must contain slug and targetURL columns separated by tabs.",
+        )),
     }
-    let slug = columns[0].trim();
-    let target_url = columns[1].trim();
+}
+
+fn parse_tsv_line(
+    line_number: usize,
+    line: &str,
+    header: Option<&HeaderColumns>,
+) -> Result<ImportSource, Error> {
+    let columns: Vec<&str> = line.split('\t').collect();
+    let (slug, target_url) = match header {
+        Some(header) => {
+            if columns.len() != header.count {
+                return Err(Error::validation(format!(
+                    "Import line {line_number} must have {} tab-separated columns matching the header (slug and targetURL).",
+                    header.count
+                )));
+            }
+            (
+                columns[header.slug].trim(),
+                columns[header.target_url].trim(),
+            )
+        }
+        None => {
+            if columns.len() != 2 {
+                return Err(Error::validation(format!(
+                    "Import line {line_number} must be slug and targetURL separated by a tab."
+                )));
+            }
+            (columns[0].trim(), columns[1].trim())
+        }
+    };
     if target_url.is_empty() {
         return Err(Error::validation(format!(
             "Import line {line_number} needs a targetURL."
@@ -178,6 +236,72 @@ mod tests {
                     target_url: "https://example.com/generated".into(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn plain_list_output_round_trips_into_import() {
+        // Exactly what `list --output plain` emits (see `links_tsv` and
+        // `ListView::plain` in output.rs): two summary lines, the
+        // seven-column header, then one row per link.
+        let text = "total=2\n\
+            returned=2\n\
+            id\tslug\ttargetURL\tshortURL\tcreatedAt\tclickCount\texpiresAt\n\
+            550E8400-E29B-41D4-A716-446655440000\tdocs\thttps://example.com/docs\thttps://willc.pro/docs\t2026-01-02T03:04:05Z\t4\t\n\
+            550E8400-E29B-41D4-A716-446655440001\talpha\thttps://example.com/alpha\thttps://willc.pro/alpha\t2026-01-03T03:04:05Z\t0\t2027-01-01T00:00:00Z\n";
+        let rows = parse_import(text).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ImportSource {
+                    slug: Some("docs".into()),
+                    target_url: "https://example.com/docs".into(),
+                },
+                ImportSource {
+                    slug: Some("alpha".into()),
+                    target_url: "https://example.com/alpha".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn two_column_tsv_still_works_positionally() {
+        // No header at all: the original form stays the fallback.
+        let rows =
+            parse_import("docs\thttps://example.com/docs\n\thttps://example.com/generated\n")
+                .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ImportSource {
+                    slug: Some("docs".into()),
+                    target_url: "https://example.com/docs".into(),
+                },
+                ImportSource {
+                    slug: None,
+                    target_url: "https://example.com/generated".into(),
+                },
+            ]
+        );
+        // A reordered two-column header picks columns out by name too.
+        let rows = parse_import("targetURL\tslug\nhttps://example.com/docs\tdocs\n").unwrap();
+        assert_eq!(rows[0].slug.as_deref(), Some("docs"));
+        assert_eq!(rows[0].target_url, "https://example.com/docs");
+    }
+
+    #[test]
+    fn header_rows_must_match_the_header_width() {
+        let text = "id\tslug\ttargetURL\n1\tdocs\n";
+        assert!(parse_import(text).unwrap_err().message.contains("tab"));
+        let text = "id\tslug\ttargetURL\n1\tdocs\thttps://example.com/docs\textra\n";
+        assert!(parse_import(text).unwrap_err().message.contains("tab"));
+        // A header naming only one of the two columns is malformed.
+        assert!(
+            parse_import("id\tslug\tcreatedAt\n1\tdocs\t2026-01-01T00:00:00Z\n")
+                .unwrap_err()
+                .message
+                .contains("header")
         );
     }
 
