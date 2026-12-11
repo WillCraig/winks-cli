@@ -1516,6 +1516,54 @@ async fn copy_uses_a_desktop_tool_and_refuses_a_missing_one_off_a_terminal() {
     assert!(missing.stdout.is_empty());
 }
 
+#[tokio::test]
+async fn open_hands_the_short_url_to_the_opener_and_dry_run_never_runs_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "links": [docs()]
+        })))
+        .mount(&server)
+        .await;
+
+    let tools = tempfile::tempdir().unwrap();
+    let sink = tools.path().join("opened.txt");
+    install_opener(tools.path(), &sink);
+
+    let opened = execute(
+        authed(&server.uri())
+            .env("PATH", tools.path())
+            .args(["--json", "open", "docs"]),
+    );
+    assert_eq!(opened.code, 0, "{}", opened.stderr);
+    let opened_body = json_value(&opened.stdout);
+    assert_eq!(opened_body["command"], "open");
+    assert_eq!(opened_body["dry_run"], false);
+    assert_eq!(opened_body["opened"], true);
+    assert_eq!(opened_body["link"]["shortURL"], "https://willc.pro/docs");
+    let recorded = fs::read_to_string(&sink).unwrap();
+    assert_eq!(
+        recorded.lines().collect::<Vec<_>>(),
+        ["https://willc.pro/docs"],
+        "the opener must receive exactly the short URL as its single argument"
+    );
+
+    fs::remove_file(&sink).unwrap();
+    let dry_run = execute(authed(&server.uri()).env("PATH", tools.path()).args([
+        "--json",
+        "--dry-run",
+        "open",
+        "docs",
+    ]));
+    assert_eq!(dry_run.code, 0, "{}", dry_run.stderr);
+    let dry_run = json_value(&dry_run.stdout);
+    assert_eq!(dry_run["dry_run"], true);
+    assert_eq!(dry_run["opened"], false);
+    assert_eq!(dry_run["link"]["shortURL"], "https://willc.pro/docs");
+    assert!(!sink.exists(), "the opener ran during --dry-run");
+}
+
 fn install_clipboard_tool(dir: &Path, sink: &Path) {
     let name = if cfg!(target_os = "macos") {
         "pbcopy"
@@ -1527,8 +1575,28 @@ fn install_clipboard_tool(dir: &Path, sink: &Path) {
     install_named_tool(dir, name, sink);
 }
 
+fn install_opener(dir: &Path, sink: &Path) {
+    let name = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "cmd"
+    } else {
+        "xdg-open"
+    };
+    install_named_arg_tool(dir, name, sink);
+}
+
 fn install_named_tool(dir: &Path, name: &str, sink: &Path) {
     let script = format!("#!/bin/sh\n/bin/cat > '{}'\n", sink.display());
+    install_tool_script(dir, name, &script);
+}
+
+fn install_named_arg_tool(dir: &Path, name: &str, sink: &Path) {
+    let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", sink.display());
+    install_tool_script(dir, name, &script);
+}
+
+fn install_tool_script(dir: &Path, name: &str, script: &str) {
     let path = dir.join(name);
     fs::write(&path, script).unwrap();
     #[cfg(unix)]
