@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::time::Duration;
 
 use reqwest::blocking::{Client as HttpClient, Response};
@@ -58,9 +59,11 @@ impl Client {
         if head_not_implemented(response.status()) {
             drop(response);
             let response = self.send(reqwest::Method::GET, "/api/links", None, true, true)?;
-            return accept_auth(response);
+            return accept_auth(response, true);
         }
-        accept_auth(response)
+        // A HEAD response's Content-Length is the size the GET body would
+        // have, not bytes received, so it must not trip the body ceiling.
+        accept_auth(response, false)
     }
 
     pub fn health(&self) -> Result<u16, Error> {
@@ -152,17 +155,14 @@ impl Client {
         let path = format!("/qr/{slug}");
         let response = self.send(reqwest::Method::GET, &path, None, false, true)?;
         let status = response.status();
-        let bytes = response.bytes().map_err(|err| self.transport(err))?;
-        if bytes.len() > MAX_BODY_BYTES {
-            return Err(Error::server("The QR response is too large.").with_status(status.as_u16()));
-        }
+        let bytes = read_bytes_limited(response, "The QR response is too large.", true)?;
         if status.is_success() {
             if bytes.is_empty() {
                 return Err(
                     Error::server("The QR response was empty.").with_status(status.as_u16())
                 );
             }
-            return Ok(bytes.to_vec());
+            return Ok(bytes);
         }
         let body = String::from_utf8_lossy(&bytes);
         Err(map_status(status, &body))
@@ -257,15 +257,52 @@ fn read_text(response: Response) -> Result<(StatusCode, String), Error> {
 }
 
 fn read_limited(response: Response) -> Result<String, Error> {
+    let bytes = read_bytes_limited(response, "The response is too large.", true)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn read_bytes_limited(
+    response: Response,
+    too_large: &'static str,
+    check_content_length: bool,
+) -> Result<Vec<u8>, Error> {
     let status = response.status();
-    let text = response.text().map_err(|err| {
-        Error::network(format!("Could not read the response body: {err}"))
-            .with_status(status.as_u16())
-    })?;
-    if text.len() > MAX_BODY_BYTES {
-        return Err(Error::server("The response is too large.").with_status(status.as_u16()));
+    let content_length = response.content_length();
+    read_capped(response, content_length, check_content_length).map_err(|err| match err {
+        CappedError::TooLarge => Error::server(too_large).with_status(status.as_u16()),
+        CappedError::Io(err) => Error::network(format!("Could not read the response body: {err}"))
+            .with_status(status.as_u16()),
+    })
+}
+
+#[derive(Debug)]
+enum CappedError {
+    TooLarge,
+    Io(std::io::Error),
+}
+
+/// Read at most `MAX_BODY_BYTES + 1` bytes, so an oversized body is refused
+/// after buffering one byte past the ceiling rather than in full. A declared
+/// `Content-Length` over the ceiling is refused before anything is read;
+/// callers pass `check_content_length = false` for HEAD responses, whose
+/// `Content-Length` describes a body that was not sent.
+fn read_capped<R: Read>(
+    reader: R,
+    content_length: Option<u64>,
+    check_content_length: bool,
+) -> Result<Vec<u8>, CappedError> {
+    if check_content_length && content_length.is_some_and(|length| length > MAX_BODY_BYTES as u64) {
+        return Err(CappedError::TooLarge);
     }
-    Ok(text)
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_BODY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(CappedError::Io)?;
+    if bytes.len() > MAX_BODY_BYTES {
+        return Err(CappedError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 fn parse_json<T: DeserializeOwned>(text: &str, status: StatusCode) -> Result<T, Error> {
@@ -318,9 +355,10 @@ fn head_not_implemented(status: StatusCode) -> bool {
     matches!(status.as_u16(), 404 | 405 | 501)
 }
 
-fn accept_auth(response: Response) -> Result<(), Error> {
+fn accept_auth(response: Response, expect_body: bool) -> Result<(), Error> {
     let status = response.status();
-    let body = read_limited(response)?;
+    let bytes = read_bytes_limited(response, "The response is too large.", expect_body)?;
+    let body = String::from_utf8_lossy(&bytes);
     if status.is_success() {
         Ok(())
     } else {
@@ -347,6 +385,8 @@ pub fn redact(message: &str, token: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
 
     #[test]
@@ -371,5 +411,37 @@ mod tests {
         let redacted = redact(&format!("failed with {secret}"), Some(secret));
         assert!(!redacted.contains(secret));
         assert!(redacted.contains("[redacted]"));
+    }
+
+    #[test]
+    fn capped_reader_accepts_a_body_at_the_ceiling() {
+        let bytes = read_capped(Cursor::new(vec![b'x'; MAX_BODY_BYTES]), None, true).unwrap();
+        assert_eq!(bytes.len(), MAX_BODY_BYTES);
+    }
+
+    #[test]
+    fn capped_reader_rejects_a_body_over_the_ceiling_without_a_content_length() {
+        let err = read_capped(Cursor::new(vec![b'x'; MAX_BODY_BYTES + 1]), None, true).unwrap_err();
+        assert!(matches!(err, CappedError::TooLarge));
+    }
+
+    #[test]
+    fn capped_reader_rejects_on_content_length_before_reading() {
+        let mut cursor = Cursor::new(vec![b'x'; MAX_BODY_BYTES + 1]);
+        let err = read_capped(&mut cursor, Some((MAX_BODY_BYTES + 1) as u64), true).unwrap_err();
+        assert!(matches!(err, CappedError::TooLarge));
+        assert_eq!(cursor.position(), 0);
+    }
+
+    #[test]
+    fn capped_reader_ignores_content_length_when_no_body_is_expected() {
+        // HEAD: Content-Length is the would-be GET size, not received bytes.
+        let bytes = read_capped(
+            Cursor::new(b"ok".to_vec()),
+            Some((MAX_BODY_BYTES + 1) as u64),
+            false,
+        )
+        .unwrap();
+        assert_eq!(bytes, b"ok");
     }
 }

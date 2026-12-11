@@ -2581,6 +2581,25 @@ async fn update_sets_or_clears_expires_at_without_rewriting_the_destination() {
     );
 }
 
+#[tokio::test]
+async fn oversized_response_body_is_rejected_with_exit_8() {
+    let server = MockServer::start().await;
+    // The documented ceiling is 2,000,000 bytes (`MAX_BODY_BYTES` in src/client.rs).
+    let oversized = "x".repeat(2_000_001);
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(oversized))
+        .mount(&server)
+        .await;
+    let listed = execute(authed(&server.uri()).args(["--json", "list"]));
+    assert_eq!(listed.code, 8, "{}", listed.stderr);
+    assert!(listed.stdout.is_empty(), "{}", listed.stdout);
+    let err = json_value(&listed.stderr);
+    assert_eq!(err["code"], "server");
+    assert_eq!(err["message"], "The response is too large.");
+    assert_eq!(err["status"], 200);
+}
+
 fn modules_from_unicode(image: &str) -> Vec<Vec<bool>> {
     let lines: Vec<&str> = image.lines().filter(|line| !line.is_empty()).collect();
     let mut rows = Vec::new();
