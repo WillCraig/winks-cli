@@ -154,8 +154,8 @@ Use `link.shortURL` from the response. Do not build it from `WINKS_URL`; the pub
 | `resolve` | `dry_run`, `link`, and on a real HEAD, `status` and `location` |
 | `copy` | `dry_run`, `copied`, `osc52`, `link` |
 | `health` | `url`, `healthy`, `status` |
-| `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `healthy`, `status`. `authorized` is present only for `status --auth`. |
-| `auth.status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled` |
+| `status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `keychain_unavailable`, `healthy`, `status`. `authorized` is present only for `status --auth`. |
+| `auth.status` | `url`, `url_source`, `token_present`, `token_source`, `keychain_disabled`, `keychain_unavailable` |
 | `auth.login` | `stored`, `token_source` |
 | `auth.logout` | `removed` |
 | `config.show` | `url`, `url_source`, `config_path`, optional `file_url`, token fields |

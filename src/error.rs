@@ -20,6 +20,11 @@ pub struct Error {
     pub status: Option<u16>,
     pub reason: Option<String>,
     pub details: Option<Value>,
+    /// The platform keychain itself was unreachable (no Secret Service
+    /// daemon, locked store, ...), as opposed to a usable keychain that
+    /// returned an error. Reads treat this as "no token here"; writes and
+    /// deletes still surface it as exit 9.
+    pub keychain_unavailable: bool,
 }
 
 impl Error {
@@ -59,6 +64,16 @@ impl Error {
         Self::new("unavailable", EXIT_UNAVAILABLE, message)
     }
 
+    pub fn keychain_unavailable(message: impl Into<String>) -> Self {
+        let mut err = Self::new("unavailable", EXIT_UNAVAILABLE, message);
+        err.keychain_unavailable = true;
+        err
+    }
+
+    pub fn is_keychain_unavailable(&self) -> bool {
+        self.keychain_unavailable
+    }
+
     pub fn io(err: std::io::Error) -> Self {
         if err.kind() == std::io::ErrorKind::BrokenPipe {
             Self::new("io", EXIT_OK, "broken pipe")
@@ -95,6 +110,7 @@ impl Error {
             status: None,
             reason: None,
             details: None,
+            keychain_unavailable: false,
         }
     }
 }

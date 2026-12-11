@@ -67,13 +67,18 @@ fn platform_delete() -> Result<bool, Error> {
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn map_keyring(err: keyring::Error) -> Error {
-    let message = match &err {
-        keyring::Error::Ambiguous(_) => {
-            "More than one keychain item matches service 'winks-admin-token' and account 'winks'. Delete the extra item and retry.".to_string()
+    match &err {
+        // The platform store itself is unreachable (headless Linux with no
+        // Secret Service daemon, locked store, ...). Tag it so token reads
+        // can degrade to "no token here"; writes/deletes still exit 9.
+        keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_) => {
+            Error::keychain_unavailable(format!("Keychain error: {err}"))
         }
-        _ => format!("Keychain error: {err}"),
-    };
-    Error::unavailable(message)
+        keyring::Error::Ambiguous(_) => Error::unavailable(
+            "More than one keychain item matches service 'winks-admin-token' and account 'winks'. Delete the extra item and retry.",
+        ),
+        _ => Error::unavailable(format!("Keychain error: {err}")),
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -96,4 +101,32 @@ fn unsupported() -> Error {
     Error::unavailable(
         "This operating system has no supported keychain backend. Set WINKS_TOKEN or pass --token-stdin.",
     )
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_failures_are_tagged_keychain_unavailable_but_still_exit_9() {
+        let err = map_keyring(keyring::Error::PlatformFailure(Box::new(
+            std::io::Error::other("DBus error"),
+        )));
+        assert!(err.is_keychain_unavailable(), "{err:?}");
+        assert_eq!(err.code, "unavailable");
+        assert_eq!(err.exit_code, 9);
+
+        let err = map_keyring(keyring::Error::NoStorageAccess(Box::new(
+            std::io::Error::other("locked"),
+        )));
+        assert!(err.is_keychain_unavailable(), "{err:?}");
+        assert_eq!(err.exit_code, 9);
+
+        let err = map_keyring(keyring::Error::Ambiguous(vec![]));
+        assert!(!err.is_keychain_unavailable(), "{err:?}");
+        assert_eq!(err.exit_code, 9);
+    }
 }
