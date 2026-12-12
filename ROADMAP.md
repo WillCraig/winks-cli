@@ -1,12 +1,12 @@
 # Roadmap
 
-`winks` 0.1.0 is the command-line client for Will's Winks shortener. The server in [winks-LTS](https://github.com/WillCraig/winks-LTS) owns the links (Go, SQLite, and the `/admin` dashboard). This repository only calls that server's HTTP API. It does not store links, and it does not talk to [winks-ios](https://github.com/WillCraig/winks-ios) or to the dashboard. Those clients use the same API on their own.
+`winks` 0.1.0 is the command-line client for Will's Winks shortener. The server (winks-LTS) owns the links (Go, SQLite, and the `/admin` dashboard). This repository only calls that server's HTTP API. It does not store links, and it does not talk to the iOS app (winks-ios) or to the dashboard. Those clients use the same API on their own.
 
 The product is a single-operator shortener at `https://willc.pro`, plus a local server when Will is developing. People, shell scripts, and agents share one command surface: stable JSON, a machine-readable error code, and a documented exit status. The admin token is a secret the CLI stores and sends, and never prints.
 
 Shipped is what this tree actually does. Next is work that fits the current API and would make that daily loop trustworthy, ranked by what breaks first. Later needs a server change or a new install target. There are no dates.
 
-The server contract this plan uses is the API table and explicit v1 non-goals in winks-LTS `FEATURES.md`, plus the live checks in `internal/winks/validation.go`. A standalone OpenAPI document is still [winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3).
+The server contract this plan uses is the API table and explicit v1 non-goals in winks-LTS `FEATURES.md`, plus the live checks in `internal/winks/validation.go`. A standalone OpenAPI document is still planned as winks-LTS#3.
 
 ## Shipped
 
@@ -79,9 +79,9 @@ URL precedence: `--url`, `WINKS_URL`, the `url` key in the config file, then `ht
 
 The v0.1.0 release attaches archives and `SHA256SUMS` for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, and `x86_64-unknown-linux-gnu`. Those four artifacts were built locally; the release notes say later tags are built by `.github/workflows/release.yml`. `install.sh` detects OS and CPU, verifies `SHA256SUMS`, installs the binary to `~/.local/bin` (or `WINKS_INSTALL_DIR`) without `sudo`, and then writes bash, zsh, and fish completions under `$HOME`, printing the powershell and elvish one-liners. `winks upgrade` re-downloads a release, checks it against `SHA256SUMS`, and replaces the binary in place, refusing any path outside the install directory. `scripts/render-formula.sh` renders a Homebrew formula that installs the binary and shell completions. The release workflow pushes that formula to `WillCraig/homebrew-winks` when `HOMEBREW_TAP_TOKEN` is set, and skips the tap with a warning when it is not. `cargo install --locked --git` remains the source path. Rust 1.85 or newer. There is no `rust-toolchain.toml`. `unsafe_code` is forbidden.
 
-CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets`. The macOS job is the self-hosted Mac runner. The Ubuntu job is skipped while the repository is private. Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr. 96 tests pass: 52 unit, 32 CLI integration, 7 install-script, 5 upgrade.
+CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets`. Both jobs run on GitHub-hosted runners: `macos-15` (pinned arm64) and `ubuntu-latest` (gated on the repository being public, which it now is). Both install the Rust toolchain explicitly via `dtolnay/rust-toolchain@stable`. Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr. 96 tests pass: 52 unit, 32 CLI integration, 7 install-script, 5 upgrade.
 
-The repository is still private. [Issue #6](https://github.com/WillCraig/winks-cli/issues/6) is the open post-public checklist (hosted CI, fork-PR approval, private vulnerability reporting, a public Homebrew tap, and the tap token).
+The repository is public, and hosted CI is done. [Issue #6](https://github.com/WillCraig/winks-cli/issues/6) remains the open post-public checklist for its remaining items (fork-PR approval and the tap token); private vulnerability reporting is already on, and the `homebrew-winks` tap exists and is public.
 
 ### Sharp edges that are already specified
 
@@ -99,7 +99,7 @@ These are current behavior, called out so Next does not pretend they are unset.
 - The HTTP client is reqwest with default features off, including `system-proxy`, so `HTTPS_PROXY` is not applied. There is no custom CA flag.
 - The reserved-slug list is copied by hand from the server's `reservedSlugs`. A new server name is a CLI list update in the next release.
 - There is no Windows archive and no musl archive. Windows keychain, clipboard, and opener code is compiled only when the crate is built for Windows. `install.sh` stops on any OS other than Linux or macOS.
-- There is no `rust-toolchain.toml`; CI uses whatever rustup the self-hosted Mac has. The lockfile resolves crates that need Rust 1.85 or newer, so an older toolchain fails at `cargo metadata`, not at a readable MSRV error.
+- There is no `rust-toolchain.toml`; CI installs the toolchain explicitly via `dtolnay/rust-toolchain@stable`, so it tracks stable rather than a pinned version. The lockfile resolves crates that need Rust 1.85 or newer, so an older toolchain fails at `cargo metadata`, not at a readable MSRV error.
 
 ## Next
 
@@ -197,7 +197,7 @@ Add a config `cacert` path and a config `proxy` URL, overridable by flags, appli
 
 ### Check the client against a shared API spec
 
-[winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3) is the OpenAPI (or equivalent) document for every client. When it exists, CI should diff the CLI's routes, JSON names, and the reserved-slug list against it. Until it exists, `src/client.rs`, `src/target_url.rs`, and the server API table remain the reference. `schema_version` moves from 1 only when a JSON field is removed or renamed. Adding a field or a command does not.
+winks-LTS#3 is the planned OpenAPI (or equivalent) document for every client. When it exists, CI should diff the CLI's routes, JSON names, and the reserved-slug list against it. Until it exists, `src/client.rs`, `src/target_url.rs`, and the server API table remain the reference. `schema_version` moves from 1 only when a JSON field is removed or renamed. Adding a field or a command does not.
 
 ### Complete link arguments with real slugs
 
