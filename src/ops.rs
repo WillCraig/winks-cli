@@ -710,7 +710,16 @@ fn lookup_slug(
 }
 
 fn find_slug(app: &App, slug: &str) -> Result<Option<Link>, Error> {
-    let links = authed(app)?.list()?;
+    let client = authed(app)?;
+    // One slug via the fetch-by-slug route when the server has it (#30);
+    // otherwise the slug is absent there or the route answered with a
+    // different link, so fall through to the list scan below. Servers
+    // without the route answer 404/405/501 and `get_by_slug` returns
+    // `None`, which keeps today's behaviour against them.
+    if let Some(link) = client.get_by_slug(slug)? {
+        return Ok(Some(link));
+    }
+    let links = client.list()?;
     Ok(links.into_iter().find(|link| link.slug == slug))
 }
 

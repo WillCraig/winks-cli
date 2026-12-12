@@ -402,6 +402,158 @@ async fn idempotent_create_matches_the_stored_destination() {
 }
 
 #[tokio::test]
+async fn slug_lookup_uses_fetch_by_slug_and_never_downloads_the_list() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/beta"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(link(
+            "B",
+            "beta",
+            "https://example.com/b",
+            "2026-01-03T00:00:00Z",
+            9,
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "beta"]));
+    assert_eq!(fetched.code, 0, "{}", fetched.stderr);
+    let fetched = json_value(&fetched.stdout);
+    assert_eq!(fetched["link"]["id"], "B");
+    assert_eq!(fetched["link"]["slug"], "beta");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/api/links/by-slug/beta");
+}
+
+#[tokio::test]
+async fn slug_lookup_falls_back_to_the_list_when_the_server_has_no_fetch_by_slug() {
+    // A server without the by-slug route (every current server) answers
+    // 404 for it, and the lookup must still succeed from the list.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/beta"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": true,
+            "reason": "Not Found"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [
+            link("B", "beta", "https://example.com/b", "2026-01-03T00:00:00Z", 9),
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "beta"]));
+    assert_eq!(fetched.code, 0, "{}", fetched.stderr);
+    assert_eq!(json_value(&fetched.stdout)["link"]["id"], "B");
+}
+
+#[tokio::test]
+async fn slug_lookup_of_a_missing_slug_is_not_found_after_the_fallback() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/nope"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": true,
+            "reason": "Not Found"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "nope"]));
+    assert_eq!(fetched.code, 4, "{}", fetched.stderr);
+    assert!(fetched.stdout.is_empty());
+    let fetched = json_value(&fetched.stderr);
+    assert_eq!(fetched["code"], "not_found");
+    assert_eq!(fetched["details"]["slug"], "nope");
+}
+
+#[tokio::test]
+async fn slug_lookup_does_not_fall_back_to_the_list_on_unauthorized() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/beta"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "error": true,
+            "reason": "Unauthorized"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "beta"]));
+    assert_eq!(fetched.code, 6, "{}", fetched.stderr);
+    let fetched = json_value(&fetched.stderr);
+    assert_eq!(fetched["code"], "unauthorized");
+    assert_eq!(fetched["status"], 401);
+}
+
+#[tokio::test]
+async fn idempotent_create_resolves_an_existing_slug_by_fetch_by_slug() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(docs()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let created = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--idempotent",
+    ]));
+    assert_eq!(created.code, 0, "{}", created.stderr);
+    let created = json_value(&created.stdout);
+    assert_eq!(created["existed"], true);
+    assert_eq!(
+        created["link"]["id"],
+        "550E8400-E29B-41D4-A716-446655440000"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn idempotent_create_matches_a_normalized_destination() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

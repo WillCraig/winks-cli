@@ -35,15 +35,16 @@ Concretely, for each command the CLI sends requests to one server origin (see [A
 | `GET /health` | No | `winks health`, and the health part of `winks status` |
 | `HEAD /api/links` | Yes | `winks status --auth`. Falls back to `GET /api/links` when HEAD is not implemented. |
 | `GET /qr/:slug` | No | `winks qr` |
-| `GET /api/links` | Yes | `winks list`, `winks stats`, and looking a link up by slug |
+| `GET /api/links` | Yes | `winks list`, `winks stats`, and looking a link up by slug on a server without fetch-by-slug |
 | `POST /api/links` | Yes | `winks create`, `winks import` |
 | `GET /api/links/:id` | Yes | Looking a link up by UUID |
+| `GET /api/links/by-slug/:slug` | Yes | Looking a link up by slug, when the server has the route. Falls back to `GET /api/links` when it does not. |
 | `PATCH /api/links/:id` | Yes | `winks update`, and the deadline set by `winks create --expires` |
 | `DELETE /api/links/:id` | Yes | `winks delete` |
 
 A few consequences of that split:
 
-- The server has no query or get-by-slug API. The CLI fetches `GET /api/links` and then filters, sorts, and finds slugs locally. Updates and deletes then act on the link's UUID.
+- The server has no query API. Looking one link up by slug first tries `GET /api/links/by-slug/:slug`; a server without that route answers 404, 405, or 501 and the CLI falls back to fetching `GET /api/links` and finding the slug locally. `list` filtering and sorting still run in the CLI. Updates and deletes then act on the link's UUID.
 - Responses carry the public `shortURL`. The CLI prints that value as-is; it never builds a short URL from the configured server origin, because the public host can differ from the API origin.
 - `winks health` proves only that the server process answers. It sends no token, so a healthy result does not prove the token works. `winks status --auth` presents the token with `HEAD /api/links` (and falls back to `GET /api/links` when HEAD is not implemented) without treating the link list as the check.
 - The CLI does not follow HTTP redirects. The configured URL must be the server's final origin, so the bearer token is only ever sent to that origin.
