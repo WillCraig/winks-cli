@@ -34,7 +34,7 @@ jobs:
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ inputs.version }}
@@ -130,7 +130,7 @@ jobs:
     # Skip pre-releases (tags with a hyphen, e.g. v0.2.0-rc.1).
     if: ${{ !contains(inputs.version, '-') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version }}
           persist-credentials: false
@@ -157,11 +157,12 @@ jobs:
           mkdir -p tap/Formula
           cp winks.rb tap/Formula/winks.rb
           cd tap
-          if git diff --quiet; then
+          git add Formula/winks.rb
+          if git diff --cached --quiet; then
             echo "Formula already up to date."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "winks ${{ inputs.version }}"
+          git commit -m "winks ${{ inputs.version }}"
           git push origin HEAD

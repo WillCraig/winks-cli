@@ -95,6 +95,27 @@ impl Client {
         self.json(reqwest::Method::GET, &path, None, true, true)
     }
 
+    /// Fetch one link by slug without downloading the whole list (#30).
+    ///
+    /// Returns `Some` only when the server has the fetch-by-slug route and
+    /// answers with the link for exactly this slug. `None` means "look the
+    /// slug up in the list instead": the route is absent on this server
+    /// (404/405/501, the same set `probe_auth` falls back on), the slug is
+    /// not there, or the route answered with a different link's slug. A
+    /// current server has no such route, so callers keep today's list-scan
+    /// behaviour until winks-LTS ships `GET /api/links/by-slug/:slug`.
+    /// Every other failure (401, 5xx after retries, network, bad JSON) is
+    /// an error for the caller, never a silent fallback.
+    pub fn get_by_slug(&self, slug: &str) -> Result<Option<Link>, Error> {
+        let path = format!("/api/links/by-slug/{slug}");
+        match self.json(reqwest::Method::GET, &path, None, true, true) {
+            Ok(link) if link.slug == slug => Ok(Some(link)),
+            Ok(_) => Ok(None),
+            Err(err) if slug_route_unavailable(err.status) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn create(&self, target: &str, slug: Option<&str>) -> Result<Link, Error> {
         self.json(
             reqwest::Method::POST,
@@ -318,6 +339,12 @@ fn head_not_implemented(status: StatusCode) -> bool {
     matches!(status.as_u16(), 404 | 405 | 501)
 }
 
+/// The fetch-by-slug route is absent on this server: 404 (no such route, or
+/// no such slug), 405, or 501. The same set as `head_not_implemented`.
+fn slug_route_unavailable(status: Option<u16>) -> bool {
+    matches!(status, Some(404 | 405 | 501))
+}
+
 fn accept_auth(response: Response) -> Result<(), Error> {
     let status = response.status();
     let body = read_limited(response)?;
@@ -371,5 +398,16 @@ mod tests {
         let redacted = redact(&format!("failed with {secret}"), Some(secret));
         assert!(!redacted.contains(secret));
         assert!(redacted.contains("[redacted]"));
+    }
+
+    #[test]
+    fn slug_route_unavailable_is_only_404_405_and_501() {
+        for status in [404, 405, 501] {
+            assert!(slug_route_unavailable(Some(status)), "{status}");
+        }
+        for status in [400, 401, 409, 500, 502] {
+            assert!(!slug_route_unavailable(Some(status)), "{status}");
+        }
+        assert!(!slug_route_unavailable(None));
     }
 }

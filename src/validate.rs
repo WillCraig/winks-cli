@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::target_url::normalize_target_url;
 
 pub const MAX_SLUG_LEN: usize = 32;
 pub const MAX_TARGET_BYTES: usize = 2048;
@@ -78,37 +79,12 @@ pub enum LinkRef {
 
 /// Reject destination URLs the server would always refuse before a request.
 ///
-/// `--idempotent` compares the server's normalized form (`target_url`).
-/// Self-loop checks stay on the server.
+/// Delegates to `normalize_target_url`, the port of the server's
+/// `NormalizeTargetURL`, so the local reason strings are the server's.
+/// `--idempotent` compares the same normalized form. Self-loop checks stay
+/// on the server: the normalizer takes no host list.
 pub fn validate_target_url(raw: &str) -> Result<(), Error> {
-    if raw.is_empty() {
-        return Err(Error::validation("Invalid targetURL: unparseable"));
-    }
-    if raw.len() > MAX_TARGET_BYTES {
-        return Err(Error::validation("Invalid targetURL: tooLong"));
-    }
-    if raw.chars().any(char::is_control) {
-        return Err(Error::validation("Invalid targetURL: controlCharacters"));
-    }
-    let Some((scheme, rest)) = raw.split_once(':') else {
-        return Err(Error::validation("Invalid targetURL: unparseable"));
-    };
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return Err(Error::validation("Invalid targetURL: invalidScheme"));
-    }
-    if scheme.bytes().any(|byte| !is_scheme_byte(byte)) {
-        return Err(Error::validation("Invalid targetURL: unparseable"));
-    }
-    let Some(after_slashes) = rest.strip_prefix("//") else {
-        return Err(Error::validation("Invalid targetURL: unparseable"));
-    };
-    let authority = after_slashes.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    if host.is_empty() || host == ":" {
-        return Err(Error::validation("Invalid targetURL: unparseable"));
-    }
+    normalize_target_url(raw)?;
     Ok(())
 }
 
@@ -178,10 +154,6 @@ pub fn normalize_token(raw: &str) -> Result<String, Error> {
 
 fn is_base62(byte: u8) -> bool {
     byte.is_ascii_alphanumeric()
-}
-
-fn is_scheme_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
 }
 
 #[cfg(test)]
@@ -292,6 +264,42 @@ mod tests {
                 .message,
             "Invalid targetURL: controlCharacters"
         );
+        // The server's rejection vectors (`target_url` tests): the old prefix
+        // check accepted all of these, so `create` spent a wasted request.
+        for input in [
+            "https://exa mple.com/x",
+            "https://[127.0.0.1]/x",
+            "https://[not-an-ip]/x",
+            "https://%zz.example.com/x",
+            "https://exa%20mple.com/x",
+            "https://example%40willc.pro/x",
+            "https://example.com:abc/x",
+            "https:///page",
+            "https:example.com",
+            // A scheme that is not even syntactically a scheme is
+            // `unparseable` on the server, not `invalidScheme`.
+            "1http://example.com/x",
+        ] {
+            let err = validate_target_url(input).unwrap_err();
+            assert_eq!(err.message, "Invalid targetURL: unparseable", "{input}");
+            assert_eq!(err.exit_code, 3, "{input}");
+            assert_eq!(err.status, None, "{input}");
+        }
+        // Raw length fits, but percent-encoding the spaces pushes the
+        // normalized form past the limit, as on the server.
+        let expanded = format!("https://example.com/{}", " ".repeat(1000));
+        assert_eq!(
+            validate_target_url(&expanded).unwrap_err().message,
+            "Invalid targetURL: tooLong"
+        );
+        // Like the server, a destination port is any run of digits, with no
+        // 1..=65535 range check (see `destination_ports_match_the_server`).
+        assert!(validate_target_url("https://example.com:99999/x").is_ok());
+        assert!(validate_target_url("https://example.com:65536/x").is_ok());
+        // A real IPv6 literal passes; self-loop hosts pass locally too,
+        // because that check stays on the server.
+        assert!(validate_target_url("https://[::1]/x").is_ok());
+        assert!(validate_target_url("https://willc.pro/already").is_ok());
     }
 
     #[test]

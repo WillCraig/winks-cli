@@ -402,6 +402,158 @@ async fn idempotent_create_matches_the_stored_destination() {
 }
 
 #[tokio::test]
+async fn slug_lookup_uses_fetch_by_slug_and_never_downloads_the_list() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/beta"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(link(
+            "B",
+            "beta",
+            "https://example.com/b",
+            "2026-01-03T00:00:00Z",
+            9,
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "beta"]));
+    assert_eq!(fetched.code, 0, "{}", fetched.stderr);
+    let fetched = json_value(&fetched.stdout);
+    assert_eq!(fetched["link"]["id"], "B");
+    assert_eq!(fetched["link"]["slug"], "beta");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/api/links/by-slug/beta");
+}
+
+#[tokio::test]
+async fn slug_lookup_falls_back_to_the_list_when_the_server_has_no_fetch_by_slug() {
+    // A server without the by-slug route (every current server) answers
+    // 404 for it, and the lookup must still succeed from the list.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/beta"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": true,
+            "reason": "Not Found"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [
+            link("B", "beta", "https://example.com/b", "2026-01-03T00:00:00Z", 9),
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "beta"]));
+    assert_eq!(fetched.code, 0, "{}", fetched.stderr);
+    assert_eq!(json_value(&fetched.stdout)["link"]["id"], "B");
+}
+
+#[tokio::test]
+async fn slug_lookup_of_a_missing_slug_is_not_found_after_the_fallback() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/nope"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": true,
+            "reason": "Not Found"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "nope"]));
+    assert_eq!(fetched.code, 4, "{}", fetched.stderr);
+    assert!(fetched.stdout.is_empty());
+    let fetched = json_value(&fetched.stderr);
+    assert_eq!(fetched["code"], "not_found");
+    assert_eq!(fetched["details"]["slug"], "nope");
+}
+
+#[tokio::test]
+async fn slug_lookup_does_not_fall_back_to_the_list_on_unauthorized() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/beta"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "error": true,
+            "reason": "Unauthorized"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let fetched = execute(authed(&server.uri()).args(["--json", "get", "beta"]));
+    assert_eq!(fetched.code, 6, "{}", fetched.stderr);
+    let fetched = json_value(&fetched.stderr);
+    assert_eq!(fetched["code"], "unauthorized");
+    assert_eq!(fetched["status"], 401);
+}
+
+#[tokio::test]
+async fn idempotent_create_resolves_an_existing_slug_by_fetch_by_slug() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links/by-slug/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(docs()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let created = execute(authed(&server.uri()).args([
+        "--json",
+        "create",
+        "https://example.com/docs",
+        "--slug",
+        "docs",
+        "--idempotent",
+    ]));
+    assert_eq!(created.code, 0, "{}", created.stderr);
+    let created = json_value(&created.stdout);
+    assert_eq!(created["existed"], true);
+    assert_eq!(
+        created["link"]["id"],
+        "550E8400-E29B-41D4-A716-446655440000"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn idempotent_create_matches_a_normalized_destination() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -2006,6 +2158,105 @@ async fn import_stops_when_a_row_is_not_a_conflict() {
 }
 
 #[tokio::test]
+async fn import_downloads_the_link_list_once_for_a_three_row_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [docs()]})))
+        .mount(&server)
+        .await;
+    for (id, slug) in [
+        ("550E8400-E29B-41D4-A716-446655440020", "alpha"),
+        ("550E8400-E29B-41D4-A716-446655440021", "beta"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/api/links"))
+            .and(body_json(json!({
+                "targetURL": format!("https://example.com/{slug}"),
+                "slug": slug
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(link(
+                id,
+                slug,
+                &format!("https://example.com/{slug}"),
+                "2026-01-03T00:00:00Z",
+                0,
+            )))
+            .mount(&server)
+            .await;
+    }
+    let file = write_import(
+        "docs\thttps://example.com/docs\nalpha\thttps://example.com/alpha\nbeta\thttps://example.com/beta\n",
+    );
+    let imported =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["created"], 2);
+    assert_eq!(imported["existed"], 1);
+    assert_eq!(imported["conflicts"], 0);
+    assert_eq!(imported["rows"][0]["link"]["slug"], "docs");
+    assert_eq!(imported["rows"][0]["existed"], true);
+    let requests = server.received_requests().await.unwrap();
+    let lists = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "GET")
+        .count();
+    let posts = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .count();
+    assert_eq!(lists, 1, "one list download for the whole import");
+    assert_eq!(posts, 2);
+}
+
+#[tokio::test]
+async fn import_reuses_a_slug_created_earlier_in_the_same_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/links"))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/alpha",
+            "slug": "alpha"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(link(
+            "550E8400-E29B-41D4-A716-446655440022",
+            "alpha",
+            "https://example.com/alpha",
+            "2026-01-03T00:00:00Z",
+            0,
+        )))
+        .mount(&server)
+        .await;
+    let file = write_import("alpha\thttps://example.com/alpha\nalpha\thttps://example.com/alpha\n");
+    let imported =
+        execute(authed(&server.uri()).args(["--json", "import", file.path().to_str().unwrap()]));
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = json_value(&imported.stdout);
+    assert_eq!(imported["created"], 1);
+    assert_eq!(imported["existed"], 1);
+    assert_eq!(imported["conflicts"], 0);
+    assert_eq!(imported["rows"][1]["existed"], true);
+    assert_eq!(imported["rows"][1]["link"]["slug"], "alpha");
+    let requests = server.received_requests().await.unwrap();
+    let lists = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "GET")
+        .count();
+    let posts = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .count();
+    assert_eq!(lists, 1, "one list download for the whole import");
+    assert_eq!(posts, 1);
+}
+
+#[tokio::test]
 async fn list_and_stats_honor_click_thresholds() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -2578,6 +2829,205 @@ async fn update_sets_or_clears_expires_at_without_rewriting_the_destination() {
         count_method(&server.received_requests().await.unwrap(), "PATCH"),
         1,
         "a bad deadline does not send another PATCH"
+    );
+}
+
+#[tokio::test]
+async fn update_renames_the_slug_in_place_without_resetting_clicks() {
+    let current = link(
+        LINK_ID,
+        "docs",
+        "https://example.com/docs",
+        "2026-01-02T03:04:05Z",
+        7,
+    );
+
+    // Rename only, addressed by id: one PATCH carrying just the new slug.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(current.clone()))
+        .mount(&server)
+        .await;
+    let renamed = link(
+        LINK_ID,
+        "handbook",
+        "https://example.com/docs",
+        "2026-01-02T03:04:05Z",
+        7,
+    );
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({"slug": "handbook"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(renamed))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let run =
+        execute(authed(&server.uri()).args(["--json", "update", LINK_ID, "--slug", "handbook"]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = json_value(&run.stdout);
+    assert_eq!(run["link"]["slug"], "handbook");
+    assert_eq!(run["link"]["shortURL"], "https://willc.pro/handbook");
+    assert_eq!(run["link"]["id"], LINK_ID);
+    assert_eq!(run["link"]["clickCount"], 7);
+    assert_eq!(run["link"]["createdAt"], "2026-01-02T03:04:05Z");
+
+    // Rename plus a new destination in a single PATCH, addressed by slug.
+    let combined = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [current.clone()]})))
+        .mount(&combined)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/handbook",
+            "slug": "handbook"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(link(
+            LINK_ID,
+            "handbook",
+            "https://example.com/handbook",
+            "2026-01-02T03:04:05Z",
+            7,
+        )))
+        .expect(1)
+        .mount(&combined)
+        .await;
+    let run = execute(authed(&combined.uri()).args([
+        "--json",
+        "update",
+        "docs",
+        "https://example.com/handbook",
+        "--slug",
+        "handbook",
+    ]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = json_value(&run.stdout);
+    assert_eq!(run["link"]["slug"], "handbook");
+    assert_eq!(run["link"]["targetURL"], "https://example.com/handbook");
+    assert_eq!(run["link"]["clickCount"], 7);
+    assert_eq!(
+        count_method(&combined.received_requests().await.unwrap(), "PATCH"),
+        1
+    );
+
+    // Dry run shows the PATCH it would send and sends none.
+    let dry_server = MockServer::start().await;
+    mount_link_lookup(&dry_server).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&dry_server)
+        .await;
+    let dry = execute(authed(&dry_server.uri()).args([
+        "--dry-run",
+        "--json",
+        "update",
+        LINK_ID,
+        "--slug",
+        "handbook",
+    ]));
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let dry = json_value(&dry.stdout);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["link"]["slug"], "docs");
+    assert_eq!(dry["request"]["body"], json!({"slug": "handbook"}));
+    assert_eq!(
+        count_method(&dry_server.received_requests().await.unwrap(), "PATCH"),
+        0
+    );
+
+    // A slug already in use is the usual conflict, with details.slug set.
+    let conflict_server = MockServer::start().await;
+    mount_link_lookup(&conflict_server).await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": true,
+            "reason": "Slug 'taken' is already in use."
+        })))
+        .mount(&conflict_server)
+        .await;
+    let conflict = execute(
+        authed(&conflict_server.uri()).args(["--json", "update", LINK_ID, "--slug", "taken"]),
+    );
+    assert_eq!(conflict.code, 5, "{}", conflict.stderr);
+    let conflict = json_value(&conflict.stderr);
+    assert_eq!(conflict["code"], "conflict");
+    assert_eq!(conflict["details"]["slug"], "taken");
+
+    // An older server that ignores `slug` in PATCH returns the old slug;
+    // the CLI must fail rather than claim the rename happened.
+    let old_server = MockServer::start().await;
+    mount_link_lookup(&old_server).await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/handbook",
+            "slug": "handbook"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(link(
+            LINK_ID,
+            "docs",
+            "https://example.com/handbook",
+            "2026-01-02T03:04:05Z",
+            7,
+        )))
+        .mount(&old_server)
+        .await;
+    let ignored = execute(authed(&old_server.uri()).args([
+        "--json",
+        "update",
+        LINK_ID,
+        "https://example.com/handbook",
+        "--slug",
+        "handbook",
+    ]));
+    assert_eq!(ignored.code, 8, "{}", ignored.stderr);
+    let ignored = json_value(&ignored.stderr);
+    assert_eq!(ignored["code"], "server");
+    assert!(
+        ignored["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not rename the slug"),
+        "{}",
+        ignored["message"]
+    );
+    assert_eq!(ignored["details"]["slug"], "docs");
+    assert_eq!(ignored["details"]["requested_slug"], "handbook");
+    assert_eq!(ignored["details"]["link"]["slug"], "docs");
+
+    // The new slug gets create's local check before any request, including
+    // the reserved list ahead of the character rules.
+    let local = MockServer::start().await;
+    for (slug, message) in [
+        ("admin", "Invalid slug: reserved"),
+        ("sitemap.xml", "Invalid slug: reserved"),
+        ("bad-slug", "Invalid slug: invalidCharacters"),
+    ] {
+        let rejected =
+            execute(authed(&local.uri()).args(["--json", "update", LINK_ID, "--slug", slug]));
+        assert_eq!(rejected.code, 3, "{slug}: {}", rejected.stderr);
+        let rejected = json_value(&rejected.stderr);
+        assert_eq!(rejected["code"], "validation", "{slug}");
+        assert_eq!(rejected["message"], message, "{slug}");
+    }
+    let usage = execute(authed(&local.uri()).args(["--json", "update", LINK_ID]));
+    assert_eq!(usage.code, 2, "{}", usage.stderr);
+    assert!(
+        json_value(&usage.stderr)["message"]
+            .as_str()
+            .unwrap()
+            .contains("--slug"),
+        "{}",
+        usage.stderr
+    );
+    assert!(
+        local.received_requests().await.unwrap().is_empty(),
+        "a locally rejected rename must not reach the server"
     );
 }
 

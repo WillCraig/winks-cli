@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -49,6 +50,18 @@ pub fn create(
     idempotent: bool,
     expires: Option<&str>,
 ) -> Result<Box<dyn View>, Error> {
+    let mut slug_index = None;
+    create_indexed(app, target, slug, idempotent, expires, &mut slug_index)
+}
+
+fn create_indexed(
+    app: &App,
+    target: &str,
+    slug: Option<&str>,
+    idempotent: bool,
+    expires: Option<&str>,
+    slug_index: &mut Option<HashMap<String, Link>>,
+) -> Result<Box<dyn View>, Error> {
     validate_target_url(target)?;
     if let Some(slug) = slug {
         validate_slug(slug)?;
@@ -59,7 +72,7 @@ pub fn create(
     }
     if let Some(slug) = slug {
         if idempotent {
-            if let Some(existing) = find_slug(app, slug)? {
+            if let Some(existing) = lookup_slug(app, slug, slug_index, false)? {
                 return same_destination(app, existing, target, expires.as_deref());
             }
         }
@@ -77,6 +90,9 @@ pub fn create(
     match authed(app)?.create(target, slug) {
         Ok(link) => {
             let link = save_deadline(app, link, expires.as_deref(), true)?;
+            if let Some(index) = slug_index.as_mut() {
+                index.insert(link.slug.clone(), link.clone());
+            }
             Ok(Box::new(CreateView {
                 dry_run: false,
                 existed: false,
@@ -89,7 +105,7 @@ pub fn create(
             let Some(slug) = slug else {
                 return Err(err);
             };
-            match find_slug(app, slug)? {
+            match lookup_slug(app, slug, slug_index, true)? {
                 Some(existing) => same_destination(app, existing, target, expires.as_deref()),
                 None => Err(err),
             }
@@ -118,13 +134,17 @@ pub fn update(
     app: &App,
     name: &str,
     target: Option<&str>,
+    slug: Option<&str>,
     expires: Option<&str>,
     clear_expires: bool,
 ) -> Result<Box<dyn View>, Error> {
-    if target.is_none() && expires.is_none() && !clear_expires {
+    if target.is_none() && slug.is_none() && expires.is_none() && !clear_expires {
         return Err(Error::usage(
-            "Pass a destination, `--expires`, or `--clear-expires`.",
+            "Pass a destination, `--slug`, `--expires`, or `--clear-expires`.",
         ));
+    }
+    if let Some(slug) = slug {
+        validate_slug(slug)?;
     }
     if let Some(target) = target {
         validate_target_url(target)?;
@@ -134,7 +154,7 @@ pub fn update(
     let request = RequestPreview {
         method: "PATCH",
         path: format!("/api/links/{}", current.id),
-        body: patch_body(target, expires.as_deref(), clear_expires),
+        body: patch_body(target, slug, expires.as_deref(), clear_expires),
     };
     if app.dry_run {
         return Ok(Box::new(UpdateView {
@@ -143,11 +163,34 @@ pub fn update(
             request: Some(request),
         }));
     }
-    let link = authed(app)?.update(&current.id, request.body.clone())?;
+    let link = match authed(app)?.update(&current.id, request.body.clone()) {
+        Ok(link) => link,
+        Err(err) if err.code == "conflict" => return Err(attach_slug(err, slug)),
+        Err(err) => return Err(err),
+    };
+    if let Some(requested) = slug {
+        if link.slug != requested {
+            return Err(slug_not_renamed(link, requested));
+        }
+    }
     Ok(Box::new(UpdateView {
         dry_run: false,
         link,
         request: None,
+    }))
+}
+
+fn slug_not_renamed(link: Link, requested: &str) -> Error {
+    let link_value = serde_json::to_value(&link).unwrap_or(serde_json::Value::Null);
+    Error::server(format!(
+        "The server did not rename the slug to '{requested}': it returned '{}'. \
+         This server version does not support renaming a slug with PATCH, so the slug was not changed.",
+        link.slug
+    ))
+    .with_details(json!({
+        "slug": link.slug,
+        "requested_slug": requested,
+        "link": link_value,
     }))
 }
 
@@ -560,12 +603,16 @@ fn unknown_deadline(expires: &str) -> RequestPreview {
 
 fn patch_body(
     target: Option<&str>,
+    slug: Option<&str>,
     expires: Option<&str>,
     clear_expires: bool,
 ) -> serde_json::Value {
     let mut body = serde_json::Map::new();
     if let Some(target) = target {
         body.insert("targetURL".into(), json!(target));
+    }
+    if let Some(slug) = slug {
+        body.insert("slug".into(), json!(slug));
     }
     if let Some(expires) = expires {
         body.insert("expiresAt".into(), json!(expires));
@@ -634,8 +681,45 @@ fn resolve(app: &App, name: &str) -> Result<Link, Error> {
     }
 }
 
+/// Resolve a slug for `create`. With a preloaded index (the `import` path)
+/// the index answers and no list is downloaded; without one this is the
+/// single-create path, which downloads the list. `refresh_on_miss` is only
+/// for the POST-conflict fallback: a conflict the index did not predict
+/// means the slug appeared after the preload (or the create response was
+/// lost), so re-read the list once and index what it finds.
+fn lookup_slug(
+    app: &App,
+    slug: &str,
+    slug_index: &mut Option<HashMap<String, Link>>,
+    refresh_on_miss: bool,
+) -> Result<Option<Link>, Error> {
+    let Some(index) = slug_index.as_mut() else {
+        return find_slug(app, slug);
+    };
+    if let Some(existing) = index.get(slug) {
+        return Ok(Some(existing.clone()));
+    }
+    if !refresh_on_miss {
+        return Ok(None);
+    }
+    let existing = find_slug(app, slug)?;
+    if let Some(existing) = &existing {
+        index.insert(existing.slug.clone(), existing.clone());
+    }
+    Ok(existing)
+}
+
 fn find_slug(app: &App, slug: &str) -> Result<Option<Link>, Error> {
-    let links = authed(app)?.list()?;
+    let client = authed(app)?;
+    // One slug via the fetch-by-slug route when the server has it (#30);
+    // otherwise the slug is absent there or the route answered with a
+    // different link, so fall through to the list scan below. Servers
+    // without the route answer 404/405/501 and `get_by_slug` returns
+    // `None`, which keeps today's behaviour against them.
+    if let Some(link) = client.get_by_slug(slug)? {
+        return Ok(Some(link));
+    }
+    let links = client.list()?;
     Ok(links.into_iter().find(|link| link.slug == slug))
 }
 
@@ -659,6 +743,25 @@ fn anonymous(app: &App) -> Result<Client, Error> {
     Client::new(&app.base_url, None, app.timeout, app.retries)
 }
 
+/// Download the link list once and index it by slug for the whole import,
+/// instead of once per idempotent row. A file with no slugged rows never
+/// consulted the list, so it still does not fetch it. The index is updated
+/// as rows create links, so a slug repeated later in the file resolves to
+/// the link this import just made.
+fn preload_slug_index(
+    app: &App,
+    sources: &[ImportSource],
+) -> Result<Option<HashMap<String, Link>>, Error> {
+    if !sources.iter().any(|source| source.slug.is_some()) {
+        return Ok(None);
+    }
+    let mut index = HashMap::new();
+    for link in authed(app)?.list()? {
+        index.entry(link.slug.clone()).or_insert(link);
+    }
+    Ok(Some(index))
+}
+
 pub fn import_file(app: &App, path: &Path) -> Result<Box<dyn View>, Error> {
     let text = fs::read_to_string(path).map_err(|err| {
         Error::io(std::io::Error::other(format!(
@@ -670,12 +773,19 @@ pub fn import_file(app: &App, path: &Path) -> Result<Box<dyn View>, Error> {
     for (index, source) in sources.iter().enumerate() {
         validate_import_source(index, source)?;
     }
+    let mut slug_index = preload_slug_index(app, &sources).map_err(|err| {
+        let first_slugged = sources
+            .iter()
+            .position(|source| source.slug.is_some())
+            .unwrap_or(0);
+        annotate_import_row(err, first_slugged)
+    })?;
     let mut rows = Vec::with_capacity(sources.len());
     let mut created = 0;
     let mut existed = 0;
     let mut conflicts = 0;
     for (index, source) in sources.iter().enumerate() {
-        let row = import_one(app, index, source)?;
+        let row = import_one(app, index, source, &mut slug_index)?;
         if row.details.is_some() {
             conflicts += 1;
         } else if row.existed {
@@ -702,14 +812,20 @@ fn validate_import_source(index: usize, source: &ImportSource) -> Result<(), Err
     Ok(())
 }
 
-fn import_one(app: &App, index: usize, source: &ImportSource) -> Result<ImportRowView, Error> {
+fn import_one(
+    app: &App,
+    index: usize,
+    source: &ImportSource,
+    slug_index: &mut Option<HashMap<String, Link>>,
+) -> Result<ImportRowView, Error> {
     let idempotent = source.slug.is_some();
-    match create(
+    match create_indexed(
         app,
         &source.target_url,
         source.slug.as_deref(),
         idempotent,
         None,
+        slug_index,
     ) {
         Ok(view) => Ok(row_from_create(index, source, view.as_ref())),
         Err(err) if err.code == "conflict" => Ok(ImportRowView {

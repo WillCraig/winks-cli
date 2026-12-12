@@ -1,12 +1,12 @@
 # Roadmap
 
-`winks` 0.1.0 is the command-line client for Will's Winks shortener. The server in [winks-LTS](https://github.com/WillCraig/winks-LTS) owns the links (Go, SQLite, and the `/admin` dashboard). This repository only calls that server's HTTP API. It does not store links, and it does not talk to [winks-ios](https://github.com/WillCraig/winks-ios) or to the dashboard. Those clients use the same API on their own.
+`winks` 0.1.0 is the command-line client for Will's Winks shortener. The server (winks-LTS) owns the links (Go, SQLite, and the `/admin` dashboard). This repository only calls that server's HTTP API. It does not store links, and it does not talk to the iOS app (winks-ios) or to the dashboard. Those clients use the same API on their own.
 
 The product is a single-operator shortener at `https://willc.pro`, plus a local server when Will is developing. People, shell scripts, and agents share one command surface: stable JSON, a machine-readable error code, and a documented exit status. The admin token is a secret the CLI stores and sends, and never prints.
 
 Shipped is what this tree actually does. Next is work that fits the current API and would make that daily loop trustworthy, ranked by what breaks first. Later needs a server change or a new install target. There are no dates.
 
-The server contract this plan uses is the API table and explicit v1 non-goals in winks-LTS `FEATURES.md`, plus the live checks in `internal/winks/validation.go`. A standalone OpenAPI document is still [winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3).
+The server contract this plan uses is the API table and explicit v1 non-goals in winks-LTS `FEATURES.md`, plus the live checks in `internal/winks/validation.go`. A standalone OpenAPI document is still planned as winks-LTS#3.
 
 ## Shipped
 
@@ -20,7 +20,7 @@ Package version `0.1.0` (`Cargo.toml`). `schema_version` is `1`. Fourteen commit
 | `import FILE` | Each row of list JSON or a `slug`/`targetURL` TSV through the create path. Exits 5 when any row conflicted. |
 | `list` | `GET /api/links`, then filter, sort, and limit in the client. |
 | `get LINK` | One link by hyphenated UUID (`GET /api/links/:id`) or by exact slug (full list, then scan). |
-| `update LINK [TARGET] [--expires TS \| --clear-expires]` | `PATCH /api/links/:id`. Alias `edit`. |
+| `update LINK [TARGET] [--slug NEW] [--expires TS \| --clear-expires]` | `PATCH /api/links/:id`, including `slug` for an in-place rename. Alias `edit`. |
 | `delete LINK` | `DELETE /api/links/:id`. Prompts on a terminal; otherwise requires `--yes`. |
 | `stats [LINK]` | Click totals for one link or for every link, with the same click window as `list`. Alias `clicks`. |
 | `qr LINK [-o FILE] [--terminal]` | SVG from public `GET /qr/:slug`, or a Unicode QR of `shortURL` with `--terminal`. |
@@ -79,9 +79,9 @@ URL precedence: `--url`, `WINKS_URL`, the `url` key in the config file, then `ht
 
 The v0.1.0 release attaches archives and `SHA256SUMS` for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, and `x86_64-unknown-linux-gnu`. Those four artifacts were built locally; the release notes say later tags are built by `.github/workflows/release.yml`. `install.sh` detects OS and CPU, verifies `SHA256SUMS`, installs the binary to `~/.local/bin` (or `WINKS_INSTALL_DIR`) without `sudo`, and then writes bash, zsh, and fish completions under `$HOME`, printing the powershell and elvish one-liners. `winks upgrade` re-downloads a release, checks it against `SHA256SUMS`, and replaces the binary in place, refusing any path outside the install directory. `scripts/render-formula.sh` renders a Homebrew formula that installs the binary and shell completions. The release workflow pushes that formula to `WillCraig/homebrew-winks` when `HOMEBREW_TAP_TOKEN` is set, and skips the tap with a warning when it is not. `cargo install --locked --git` remains the source path. Rust 1.85 or newer. There is no `rust-toolchain.toml`. `unsafe_code` is forbidden.
 
-CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets` on GitHub-hosted `macos-15` and `ubuntu-latest` runners (the self-hosted Mac runner retired in #48; the Ubuntu job runs now that the repository is public). Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr. 105 tests pass: 59 unit, 34 CLI integration, 7 install-script, 5 upgrade.
+CI on this repo runs `fmt`, `clippy -D warnings`, and `cargo test --all-targets` on GitHub-hosted `macos-15` (pinned arm64) and `ubuntu-latest` runners (the self-hosted Mac runner retired in #48; the Ubuntu job is gated on the repository being public, which it now is). Both install the Rust toolchain explicitly via `dtolnay/rust-toolchain@stable`. Tests talk to a local wiremock server with `WINKS_DISABLE_KEYCHAIN=1` and fail if the canary token appears on stdout or stderr. 114 tests pass: 60 unit, 42 CLI integration, 7 install-script, 5 upgrade.
 
-The repository is public, as is `WillCraig/homebrew-winks`. [Issue #6](https://github.com/WillCraig/winks-cli/issues/6) is the open post-public checklist: hosted CI, private vulnerability reporting, fork-PR approval for all external contributors, and the public tap are done, and `brew install WillCraig/winks/winks` has been smoke-checked (the formula still serves v0.1.0). What remains is the `HOMEBREW_TAP_TOKEN` secret — until it is set the release workflow warn-skips the tap bump, and failing loudly instead is deferred until the secret is confirmed set — and the next non-prerelease Release dispatch as the first end-to-end proof.
+The repository is public, as is `WillCraig/homebrew-winks`, and hosted CI is done. [Issue #6](https://github.com/WillCraig/winks-cli/issues/6) is the open post-public checklist: hosted CI, private vulnerability reporting, fork-PR approval for all external contributors, and the public tap are done, and `brew install WillCraig/winks/winks` has been smoke-checked (the formula still serves v0.1.0). What remains is the `HOMEBREW_TAP_TOKEN` secret — until it is set the release workflow warn-skips the tap bump, and failing loudly instead is deferred until the secret is confirmed set — and the next non-prerelease Release dispatch as the first end-to-end proof.
 
 ### Sharp edges that are already specified
 
@@ -99,7 +99,7 @@ These are current behavior, called out so Next does not pretend they are unset.
 - The HTTP client is reqwest with default features off, including `system-proxy`, so `HTTPS_PROXY` is not applied. There is no custom CA flag.
 - The reserved-slug list is copied by hand from the server's `reservedSlugs`. A new server name is a CLI list update in the next release.
 - There is no Windows archive and no musl archive. Windows keychain, clipboard, and opener code is compiled only when the crate is built for Windows. `install.sh` stops on any OS other than Linux or macOS.
-- There is no `rust-toolchain.toml`; CI installs stable Rust with `dtolnay/rust-toolchain` on the hosted runners. The lockfile resolves crates that need Rust 1.85 or newer, so an older toolchain fails at `cargo metadata`, not at a readable MSRV error.
+- There is no `rust-toolchain.toml`; CI installs stable Rust with `dtolnay/rust-toolchain@stable` on the hosted runners, so it tracks stable rather than a pinned version. The lockfile resolves crates that need Rust 1.85 or newer, so an older toolchain fails at `cargo metadata`, not at a readable MSRV error.
 
 ## Next
 
@@ -145,9 +145,9 @@ Why: it is the one command where a bug silently hands the wrong URL to a browser
 
 ### 7. Fix the Homebrew tap job before the next tag
 
-The job clones the tap, copies `winks.rb` into the fresh checkout, then runs `git diff --quiet` (which ignores untracked files) and `git commit -am` (which never stages them). On a first push it reports "Formula already up to date" or commits nothing. `WillCraig/homebrew-winks` also does not exist yet, so the clone fails before any of that.
+The job clones the tap, copies `winks.rb` into the fresh checkout, stages it with `git add Formula/winks.rb`, gates on `git diff --cached --quiet`, and commits with `git commit -m`. Staging before the gate is what lets a first push — where `Formula/winks.rb` is untracked in the fresh clone, invisible to `git diff --quiet` and never staged by `git commit -am` — be committed instead of reported as "Formula already up to date". `WillCraig/homebrew-winks` exists and is public, seeded manually with a tracked `Formula/winks.rb`, so routine bumps modified a tracked file and worked; the staging bug bit only when the formula was new, deleted, or renamed in the tap. The remaining blocker is operational, tracked in [#6](https://github.com/WillCraig/winks-cli/issues/6): `HOMEBREW_TAP_TOKEN` must be set, or the job warns and skips the tap update.
 
-Why: the next tag is item 1, and the tap step fails silently under `set -euo pipefail` either way — one broken release is enough to leave `brew` on the old formula.
+Why: the next tag is item 1, and the tap step failed silently under `set -euo pipefail` — one broken release is enough to leave `brew` on the old formula.
 
 ### 8. Bound the response body before buffering it
 
@@ -177,7 +177,7 @@ The server change to ask for, when the download becomes painful, is fetch-by-slu
 
 `PATCH` can change `targetURL`, `paused`, and `expiresAt`. It preserves id, slug, `createdAt`, and `clickCount`. A rename today is delete plus create: the slug becomes free, the count goes back to 0, and the id changes. Slug editing is a stated v1 non-goal. Tracked as [#31](https://github.com/WillCraig/winks-cli/issues/31).
 
-When the server can change a slug in place and keep the count, the CLI command is `winks update LINK --slug NEW`. It uses the same local reserved-slug check as create. Until that PATCH exists, `update` does not rename the slug.
+When the server can change a slug in place and keep the count, the CLI command is `winks update LINK --slug NEW`. It uses the same local reserved-slug check as create. The CLI side now sends `slug` in the PATCH and fails (exit 8) if the returned link still has the old slug, so an older server cannot silently swallow a rename. The rename only takes effect once winks-LTS accepts `slug` in PATCH, which its `FEATURES.md` still lists as a v1 non-goal; until then `update` by destination or deadline is unchanged.
 
 ### Watch a total after you share a link
 
@@ -197,7 +197,7 @@ Add a config `cacert` path and a config `proxy` URL, overridable by flags, appli
 
 ### Check the client against a shared API spec
 
-[winks-LTS#3](https://github.com/WillCraig/winks-LTS/issues/3) is the OpenAPI (or equivalent) document for every client. When it exists, CI should diff the CLI's routes, JSON names, and the reserved-slug list against it. Until it exists, `src/client.rs`, `src/target_url.rs`, and the server API table remain the reference. `schema_version` moves from 1 only when a JSON field is removed or renamed. Adding a field or a command does not.
+winks-LTS#3 is the planned OpenAPI (or equivalent) document for every client. When it exists, CI should diff the CLI's routes, JSON names, and the reserved-slug list against it. Until it exists, `src/client.rs`, `src/target_url.rs`, and the server API table remain the reference. `schema_version` moves from 1 only when a JSON field is removed or renamed. Adding a field or a command does not.
 
 ### Complete link arguments with real slugs
 
