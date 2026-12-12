@@ -75,7 +75,7 @@ winks create TARGET [--slug SLUG] [--idempotent] [--expires TIMESTAMP]
 winks import FILE                 # list JSON, list plain TSV, or slug/targetURL TSV
 winks list [--slug SUBSTR] [--target SUBSTR] [--min-clicks N] [--max-clicks N] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
 winks get LINK
-winks update LINK [TARGET] [--expires TIMESTAMP | --clear-expires]   # alias: edit
+winks update LINK [TARGET] [--slug NEW] [--expires TIMESTAMP | --clear-expires]   # alias: edit
 winks delete LINK                 # requires --yes when it cannot prompt
 winks stats [LINK] [--min-clicks N] [--max-clicks N] [--sort created|clicks|slug|target] [--order asc|desc] [--limit N]
 winks qr LINK [-o FILE] [--terminal]
@@ -216,6 +216,21 @@ winks --json create https://example.com/docs --slug docs --idempotent
 
 `--idempotent` without `--slug` is exit 2. Do not retry a bare create; it will conflict again.
 
+## Renaming a slug
+
+```sh
+winks update LINK --slug NEW
+winks update LINK --slug NEW NEW_TARGET
+```
+
+`winks update LINK --slug NEW` sends `slug` in `PATCH /api/links/<id>`, alone or together with a new destination and `--expires`/`--clear-expires`. The link keeps its id, `createdAt`, and `clickCount`; this is not a delete plus create. Use the returned `link.shortURL` afterwards, not the old slug.
+
+- The new slug uses the same local check as `create --slug`: reserved names (checked first), then length, then characters, with the same reason strings. A bad slug is exit 3 and makes no request at all, including no lookup of `LINK`.
+- A slug already in use is exit 5, `code` `conflict`, with `details.slug` set to the requested slug.
+- `--dry-run` loads the current link and puts the PATCH (including `slug`) in `request` without sending it. The printed `link` is still the old slug.
+- The server must accept `slug` in PATCH. An older server ignores the field: a rename alone fails there, and a rename combined with a destination returns the old slug — the CLI then exits 8 with `code` `server` and a "did not rename the slug" message, with `details.requested_slug`, `details.slug`, and `details.link`. Do not report a rename as done in that case.
+- One of a destination, `--slug`, `--expires`, or `--clear-expires` is required; none of them is exit 2, `usage`.
+
 ## Deadlines
 
 `expiresAt` is the server's deadline. A null value means the link does not expire. When the timestamp is no longer in the future, `GET /:slug` is a 404 and does not count a click. The slug and `clickCount` stay. Clearing `expiresAt` makes the link resolve again.
@@ -234,7 +249,7 @@ winks update talk --clear-expires
 - `create --expires` POSTs the link, then PATCHes `{ "expiresAt": "<timestamp>" }` to `/api/links/<id>`. The printed `link` is the PATCH response, so `link.expiresAt` is the server's value. `--retries` applies to that PATCH only. POST is still not retried.
 - If the PATCH fails, the command exits with that error. `details.link` is the created row and `details.expiresAt` is the timestamp that was not saved. The link was not deleted. Retry with `winks update SLUG --expires TIMESTAMP`.
 - `--idempotent` with `--expires` still skips POST when the destination matches, then PATCHes the deadline onto that row. A different destination is still exit 5 and does not change `expiresAt`.
-- `update LINK --expires` sends only `expiresAt`. Add a destination to send `targetURL` and `expiresAt` together. `--clear-expires` sends `expiresAt: null` and can be combined with a new destination. One of a destination, `--expires`, or `--clear-expires` is required.
+- `update LINK --expires` sends only `expiresAt`. Add a destination to send `targetURL` and `expiresAt` together. `--clear-expires` sends `expiresAt: null` and can be combined with a new destination. One of a destination, `--slug`, `--expires`, or `--clear-expires` is required.
 - Dry-run create of a new slug makes no request. `request` is the POST (no `expiresAt`). `deadline` is the PATCH, and its path is `/api/links/{id}` until the create response supplies the id. Dry-run of an existing idempotent slug puts the real id in `deadline.path`. Dry-run update puts the PATCH in `request` and leaves `link` as the current row.
 - `list`, `get`, and the other link commands print `expiresAt`. Plain list adds it as the last TSV column. An older server that omits the field is printed as null. Import does not set a deadline.
 
@@ -246,7 +261,7 @@ Exit 6 with `status` 401 means the token was sent and rejected. Do not retry it.
 
 ## Retries
 
-Safe to retry: `health`, `status` (including `status --auth`), `list`, `get`, `stats`, `qr`, `resolve`, and `update` (PATCH) with the same destination or the same `expiresAt`. Pass `--retries 2` or rerun. PATCH is idempotent, so `--retries` applies to connect failures, timeouts, and HTTP 502, 503, and 504. POST and DELETE are not retried. Retry `delete --yes` only by running it again when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
+Safe to retry: `health`, `status` (including `status --auth`), `list`, `get`, `stats`, `qr`, `resolve`, and `update` (PATCH) with the same destination, the same `expiresAt`, or the same `slug`. Pass `--retries 2` or rerun. PATCH is idempotent, so `--retries` applies to connect failures, timeouts, and HTTP 502, 503, and 504. POST and DELETE are not retried. Retry `delete --yes` only by running it again when you are not sure the first attempt arrived; a second successful delete of a gone link is exit 4.
 
 Do not retry `create` unless you send `--idempotent` and a slug. A retried create without a slug can insert a second link. A network error on create can mean the link was stored; look it up with `winks get SLUG` before creating again.
 

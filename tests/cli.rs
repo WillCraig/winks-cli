@@ -2680,6 +2680,205 @@ async fn update_sets_or_clears_expires_at_without_rewriting_the_destination() {
     );
 }
 
+#[tokio::test]
+async fn update_renames_the_slug_in_place_without_resetting_clicks() {
+    let current = link(
+        LINK_ID,
+        "docs",
+        "https://example.com/docs",
+        "2026-01-02T03:04:05Z",
+        7,
+    );
+
+    // Rename only, addressed by id: one PATCH carrying just the new slug.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(current.clone()))
+        .mount(&server)
+        .await;
+    let renamed = link(
+        LINK_ID,
+        "handbook",
+        "https://example.com/docs",
+        "2026-01-02T03:04:05Z",
+        7,
+    );
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({"slug": "handbook"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(renamed))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let run =
+        execute(authed(&server.uri()).args(["--json", "update", LINK_ID, "--slug", "handbook"]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = json_value(&run.stdout);
+    assert_eq!(run["link"]["slug"], "handbook");
+    assert_eq!(run["link"]["shortURL"], "https://willc.pro/handbook");
+    assert_eq!(run["link"]["id"], LINK_ID);
+    assert_eq!(run["link"]["clickCount"], 7);
+    assert_eq!(run["link"]["createdAt"], "2026-01-02T03:04:05Z");
+
+    // Rename plus a new destination in a single PATCH, addressed by slug.
+    let combined = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"links": [current.clone()]})))
+        .mount(&combined)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/handbook",
+            "slug": "handbook"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(link(
+            LINK_ID,
+            "handbook",
+            "https://example.com/handbook",
+            "2026-01-02T03:04:05Z",
+            7,
+        )))
+        .expect(1)
+        .mount(&combined)
+        .await;
+    let run = execute(authed(&combined.uri()).args([
+        "--json",
+        "update",
+        "docs",
+        "https://example.com/handbook",
+        "--slug",
+        "handbook",
+    ]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = json_value(&run.stdout);
+    assert_eq!(run["link"]["slug"], "handbook");
+    assert_eq!(run["link"]["targetURL"], "https://example.com/handbook");
+    assert_eq!(run["link"]["clickCount"], 7);
+    assert_eq!(
+        count_method(&combined.received_requests().await.unwrap(), "PATCH"),
+        1
+    );
+
+    // Dry run shows the PATCH it would send and sends none.
+    let dry_server = MockServer::start().await;
+    mount_link_lookup(&dry_server).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&dry_server)
+        .await;
+    let dry = execute(authed(&dry_server.uri()).args([
+        "--dry-run",
+        "--json",
+        "update",
+        LINK_ID,
+        "--slug",
+        "handbook",
+    ]));
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let dry = json_value(&dry.stdout);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["link"]["slug"], "docs");
+    assert_eq!(dry["request"]["body"], json!({"slug": "handbook"}));
+    assert_eq!(
+        count_method(&dry_server.received_requests().await.unwrap(), "PATCH"),
+        0
+    );
+
+    // A slug already in use is the usual conflict, with details.slug set.
+    let conflict_server = MockServer::start().await;
+    mount_link_lookup(&conflict_server).await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": true,
+            "reason": "Slug 'taken' is already in use."
+        })))
+        .mount(&conflict_server)
+        .await;
+    let conflict = execute(
+        authed(&conflict_server.uri()).args(["--json", "update", LINK_ID, "--slug", "taken"]),
+    );
+    assert_eq!(conflict.code, 5, "{}", conflict.stderr);
+    let conflict = json_value(&conflict.stderr);
+    assert_eq!(conflict["code"], "conflict");
+    assert_eq!(conflict["details"]["slug"], "taken");
+
+    // An older server that ignores `slug` in PATCH returns the old slug;
+    // the CLI must fail rather than claim the rename happened.
+    let old_server = MockServer::start().await;
+    mount_link_lookup(&old_server).await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/links/{LINK_ID}")))
+        .and(body_json(json!({
+            "targetURL": "https://example.com/handbook",
+            "slug": "handbook"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(link(
+            LINK_ID,
+            "docs",
+            "https://example.com/handbook",
+            "2026-01-02T03:04:05Z",
+            7,
+        )))
+        .mount(&old_server)
+        .await;
+    let ignored = execute(authed(&old_server.uri()).args([
+        "--json",
+        "update",
+        LINK_ID,
+        "https://example.com/handbook",
+        "--slug",
+        "handbook",
+    ]));
+    assert_eq!(ignored.code, 8, "{}", ignored.stderr);
+    let ignored = json_value(&ignored.stderr);
+    assert_eq!(ignored["code"], "server");
+    assert!(
+        ignored["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not rename the slug"),
+        "{}",
+        ignored["message"]
+    );
+    assert_eq!(ignored["details"]["slug"], "docs");
+    assert_eq!(ignored["details"]["requested_slug"], "handbook");
+    assert_eq!(ignored["details"]["link"]["slug"], "docs");
+
+    // The new slug gets create's local check before any request, including
+    // the reserved list ahead of the character rules.
+    let local = MockServer::start().await;
+    for (slug, message) in [
+        ("admin", "Invalid slug: reserved"),
+        ("sitemap.xml", "Invalid slug: reserved"),
+        ("bad-slug", "Invalid slug: invalidCharacters"),
+    ] {
+        let rejected =
+            execute(authed(&local.uri()).args(["--json", "update", LINK_ID, "--slug", slug]));
+        assert_eq!(rejected.code, 3, "{slug}: {}", rejected.stderr);
+        let rejected = json_value(&rejected.stderr);
+        assert_eq!(rejected["code"], "validation", "{slug}");
+        assert_eq!(rejected["message"], message, "{slug}");
+    }
+    let usage = execute(authed(&local.uri()).args(["--json", "update", LINK_ID]));
+    assert_eq!(usage.code, 2, "{}", usage.stderr);
+    assert!(
+        json_value(&usage.stderr)["message"]
+            .as_str()
+            .unwrap()
+            .contains("--slug"),
+        "{}",
+        usage.stderr
+    );
+    assert!(
+        local.received_requests().await.unwrap().is_empty(),
+        "a locally rejected rename must not reach the server"
+    );
+}
+
 fn modules_from_unicode(image: &str) -> Vec<Vec<bool>> {
     let lines: Vec<&str> = image.lines().filter(|line| !line.is_empty()).collect();
     let mut rows = Vec::new();

@@ -136,19 +136,24 @@ and the rest of the file still runs. Import does not delete.")]
     List(ListArgs),
     /// Fetch one link by UUID or slug.
     Get(LinkArgs),
-    /// Change a link's destination, deadline, or both.
+    /// Change a link's destination, deadline, or slug.
     #[command(
         visible_alias = "edit",
         after_help = "\
 Examples:
   winks update docs https://example.com/handbook
+  winks update docs --slug handbook
   winks update docs --expires 2026-12-31T23:59:59Z
   winks update docs https://example.com/handbook --expires 2026-12-31T23:59:59Z
   winks update docs --clear-expires
 
 `--expires` uses the server's RFC3339 form (`2006-01-02T15:04:05Z07:00`).
-`--clear-expires` sends expiresAt null. The slug and click count stay.
-Pass a destination, `--expires`, or `--clear-expires`."
+`--clear-expires` sends expiresAt null. `--slug` renames the link in the
+same PATCH, so the id, createdAt, and click count stay; the new slug uses
+the same local reserved-slug check as create. The server must accept a
+`slug` field in PATCH for the rename to take effect: if the returned link
+still has the old slug, the command fails instead of claiming the rename.
+Pass a destination, `--slug`, `--expires`, or `--clear-expires`."
     )]
     Update(UpdateArgs),
     /// Permanently delete a link.
@@ -263,8 +268,11 @@ struct LinkArgs {
 struct UpdateArgs {
     /// Link UUID or slug.
     link: String,
-    /// New destination URL. Omit it to change only the deadline.
+    /// New destination URL. Omit it to change only the slug or deadline.
     target: Option<String>,
+    /// New slug. Renames the link in place; id and click count stay.
+    #[arg(long, value_name = "SLUG")]
+    slug: Option<String>,
     /// Deadline. RFC3339 with `Z` or a numeric offset, and no fractional seconds.
     #[arg(long, value_name = "TIMESTAMP", conflicts_with = "clear_expires")]
     expires: Option<String>,
@@ -490,6 +498,7 @@ fn dispatch(cli: &Cli) -> Result<Box<dyn View>, Error> {
             &app,
             &args.link,
             args.target.as_deref(),
+            args.slug.as_deref(),
             args.expires.as_deref(),
             args.clear_expires,
         ),
@@ -750,6 +759,8 @@ mod tests {
         assert!(SKILL_MD.contains("does not read or change the keychain"));
         assert!(SKILL_MD.contains("--expires"));
         assert!(SKILL_MD.contains("--clear-expires"));
+        assert!(SKILL_MD.contains("winks update LINK --slug NEW"));
+        assert!(SKILL_MD.contains("did not rename the slug"));
         assert!(SKILL_MD.contains("expiresAt"));
         assert!(SKILL_MD.contains("POST /api/links"));
         assert!(SKILL_MD.contains("does not delete the link"));
