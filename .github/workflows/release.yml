@@ -157,11 +157,12 @@ jobs:
           mkdir -p tap/Formula
           cp winks.rb tap/Formula/winks.rb
           cd tap
-          if git diff --quiet; then
+          git add Formula/winks.rb
+          if git diff --cached --quiet; then
             echo "Formula already up to date."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "winks ${{ inputs.version }}"
+          git commit -m "winks ${{ inputs.version }}"
           git push origin HEAD
